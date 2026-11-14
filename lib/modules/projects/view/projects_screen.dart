@@ -17,6 +17,7 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/models/shot_model.dart';
 import '../../../core/providers/access_provider.dart';
 import '../../../core/services/api_controller.dart';
+import '../../../core/services/team_service.dart';
 import '../../../core/utils/excel_date_utils.dart';
 import '../../../core/utils/excel_export_utils.dart';
 import '../../../core/utils/grid_filter_utils.dart';
@@ -54,6 +55,10 @@ const List<String> _priorityOptions = [
   'Priority 2',
   'Priority 3',
 ];
+
+/// Sentinel option in the Artist Name dropdown that clears the assignment
+/// (committed as an empty string, stored as NULL).
+const String _unassignedArtistOption = '(unassigned)';
 
 /// Column labels shown in the Paste CSV dialog (positional order). Index N of
 /// a pasted row maps to the N-th column — keep in sync with
@@ -185,6 +190,11 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
   // Management): tracks which cell is showing an editor ("shotId|fieldKey").
   String? _editingCellKey;
   String? _roleDepartment;
+
+  // Existing artist names for the inline Artist Name dropdown. Loaded once
+  // from /teams; an empty list falls back to free-text editing.
+  final TeamService _teamService = TeamService();
+  List<String> _artistNames = const [];
 
   // Show/hide the spreadsheet-style cell borders on the grid (toggled via the
   // "Cell Borders" checkbox in the toolbar). On by default to match the Excel
@@ -367,9 +377,31 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
   @override
   void initState() {
     super.initState();
+    _loadArtistNames();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _setupRoleAccess();
     });
+  }
+
+  Future<void> _loadArtistNames() async {
+    try {
+      final resp = await _teamService.getTeams();
+      final departments = (resp['departments'] as List<dynamic>?) ?? const [];
+      final names = <String>{};
+      for (final dept in departments) {
+        if (dept is! Map) continue;
+        final members = (dept['members'] as List<dynamic>?) ?? const [];
+        for (final member in members) {
+          if (member is! Map) continue;
+          final name = (member['name'] ?? '').toString().trim();
+          if (name.isNotEmpty) names.add(name);
+        }
+      }
+      if (!mounted) return;
+      setState(() => _artistNames = names.toList()..sort());
+    } catch (_) {
+      // Keep the list empty — the Artist Name cell then edits as free text.
+    }
   }
 
   @override
@@ -512,6 +544,11 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
   /// Builds an inline-editable grid column (double-click → TextField / date
   /// picker / options dropdown, same as Production Management). [apiKey] lets
   /// the grid key differ from the backend JSON key (startFrame → frameIn).
+  ///
+  /// [optionsBuilder] resolves the dropdown items per row (artist list, shows
+  /// for the row's client); returning an empty list keeps free-text editing.
+  /// [apiValueBuilder] translates the picked label into the value the API
+  /// expects (show name → showId, "(unassigned)" → '').
   DynamicTableField _editableField(
     BuildContext context,
     ProjectController controller,
@@ -522,6 +559,8 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     bool numeric = false,
     bool isDate = false,
     List<String>? options,
+    List<String> Function(Map<String, dynamic> row)? optionsBuilder,
+    String? Function(String value, Map<String, dynamic> row)? apiValueBuilder,
   }) {
     return DynamicTableField(
       key: key,
@@ -552,6 +591,23 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
             ),
           );
         }
+        // Keep the current value selectable even when it is not part of the
+        // generated option list (e.g. an artist no longer in /teams).
+        final currentText = (row[key] ?? '').toString().trim();
+        final resolvedOptions = optionsBuilder != null
+            ? optionsBuilder(row)
+            : options;
+        List<String>? editorOptions;
+        if (resolvedOptions != null && resolvedOptions.isNotEmpty) {
+          final hasCurrent =
+              currentText.isEmpty ||
+              currentText == '-' ||
+              currentText == '—' ||
+              resolvedOptions.contains(currentText);
+          editorOptions = hasCurrent
+              ? resolvedOptions
+              : [currentText, ...resolvedOptions];
+        }
         final display = value == null || value.toString().trim().isEmpty
             ? null
             : value;
@@ -563,17 +619,20 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
           isDirty: false,
           numeric: numeric,
           isDate: isDate,
-          options: options,
+          options: editorOptions,
           onStartEdit: () => _startCellEdit(shot.shotId, key),
-          onCommit: (newValue) => _commitCellEdit(
-            context,
-            controller,
-            shot.shotId,
-            key,
-            apiKey.isEmpty ? key : apiKey,
-            newValue,
-            currentValue: (row[key] ?? '').toString(),
-          ),
+          onCommit: (newValue) {
+            final apiValue = apiValueBuilder?.call(newValue, row);
+            _commitCellEdit(
+              context,
+              controller,
+              shot.shotId,
+              key,
+              apiKey.isEmpty ? key : apiKey,
+              apiValue ?? newValue,
+              currentValue: (row[key] ?? '').toString(),
+            );
+          },
           onCancel: _cancelCellEdit,
         );
       },
@@ -1333,10 +1392,13 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                       filterRequired: false,
                       numeric: true,
                     ),
-                    DynamicTableField(
-                      key: 'shotId',
-                      label: 'Shot ID',
-                      width: SizeConfig.scaleWidth(context, 140),
+                    _editableField(
+                      context,
+                      controller,
+                      'shotId',
+                      'Shot ID',
+                      140,
+                      apiKey: 'shotCode',
                     ),
                     DynamicTableField(
                       key: 'priority',
@@ -1382,10 +1444,37 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                       label: 'Client',
                       width: SizeConfig.scaleWidth(context, 110),
                     ),
-                    DynamicTableField(
-                      key: 'showName',
-                      label: 'Show',
-                      width: SizeConfig.scaleWidth(context, 110),
+                    _editableField(
+                      context,
+                      controller,
+                      'showName',
+                      'Show',
+                      110,
+                      apiKey: 'showId',
+                      // Only shows of the row's client are valid targets.
+                      optionsBuilder: (row) {
+                        final shot = row['shot'] as ShotModel;
+                        return controller.shows
+                            .where(
+                              (s) =>
+                                  shot.clientId == null ||
+                                  s.clientId == shot.clientId,
+                            )
+                            .map((s) => s.showName)
+                            .toSet()
+                            .toList(growable: false);
+                      },
+                      apiValueBuilder: (value, row) {
+                        final shot = row['shot'] as ShotModel;
+                        for (final show in controller.shows) {
+                          if (show.showName == value &&
+                              (shot.clientId == null ||
+                                  show.clientId == shot.clientId)) {
+                            return show.showId;
+                          }
+                        }
+                        return value;
+                      },
                     ),
                     _editableField(
                       context,
@@ -1413,10 +1502,18 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                       95,
                       numeric: true,
                     ),
-                    DynamicTableField(
-                      key: 'artistName',
-                      label: 'Artist Name',
-                      width: SizeConfig.scaleWidth(context, 120),
+                    _editableField(
+                      context,
+                      controller,
+                      'artistName',
+                      'Artist Name',
+                      120,
+                      // Empty list (teams unavailable) → free-text editing.
+                      options: _artistNames.isEmpty
+                          ? null
+                          : [_unassignedArtistOption, ..._artistNames],
+                      apiValueBuilder: (value, row) =>
+                          value == _unassignedArtistOption ? '' : value,
                     ),
                     _editableField(
                       context,
@@ -1534,10 +1631,20 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                       110,
                       options: const ['Low', 'Medium', 'High', 'Critical'],
                     ),
-                    DynamicTableField(
-                      key: 'department',
-                      label: 'Department',
-                      width: SizeConfig.scaleWidth(context, 100),
+                    _editableField(
+                      context,
+                      controller,
+                      'department',
+                      'Department',
+                      100,
+                      // Multi-department shots ("ROTO,PAINT") edit as free text
+                      // so the comma list is preserved.
+                      optionsBuilder: (row) {
+                        final dept = (row['department'] ?? '').toString();
+                        return dept.contains(',')
+                            ? const []
+                            : controller.departments;
+                      },
                     ),
                     _editableField(
                       context,
