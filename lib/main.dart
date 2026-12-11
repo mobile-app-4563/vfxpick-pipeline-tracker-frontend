@@ -17,6 +17,7 @@ import 'modules/reports/controller/reports_controller.dart';
 import 'modules/review/controller/review_controller.dart';
 import 'modules/tasks/controller/tasks_controller.dart';
 import 'modules/teams/controller/teams_controller.dart';
+import 'modules/user_management/controller/user_management_controller.dart';
 
 void main() {
   runApp(
@@ -34,6 +35,7 @@ void main() {
         ChangeNotifierProvider(create: (_) => ReviewController()),
         ChangeNotifierProvider(create: (_) => ReportController()),
         ChangeNotifierProvider(create: (_) => NotificationController()),
+        ChangeNotifierProvider(create: (_) => UserManagementController()),
       ],
       child: const MyApp(),
     ),

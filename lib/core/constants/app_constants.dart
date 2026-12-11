@@ -8,6 +8,11 @@ class AppConstants {
   /// the user moves down through the grid.
   static const int gridRowsPerPage = 500;
 
+  /// Rows fetched per request by grids that page from the backend on scroll
+  /// (Production Management): the first 15 load up front, and another 15 are
+  /// fetched each time the user scrolls near the bottom.
+  static const int gridScrollPageSize = 15;
+
   // ──── Departments (fixed) ──────────────────────────────────────────────────
   static const String deptRoto = 'ROTO';
   static const String deptPaint = 'PAINT';

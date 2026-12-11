@@ -195,6 +195,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
   // from /teams; an empty list falls back to free-text editing.
   final TeamService _teamService = TeamService();
   List<String> _artistNames = const [];
+  List<String> _coordinatorNames = const [];
 
   // Show/hide the spreadsheet-style cell borders on the grid (toggled via the
   // "Cell Borders" checkbox in the toolbar). On by default to match the Excel
@@ -377,28 +378,37 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
   @override
   void initState() {
     super.initState();
-    _loadArtistNames();
+    _loadTeamMemberNames();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _setupRoleAccess();
     });
   }
 
-  Future<void> _loadArtistNames() async {
+  Future<void> _loadTeamMemberNames() async {
     try {
-      final resp = await _teamService.getTeams();
-      final departments = (resp['departments'] as List<dynamic>?) ?? const [];
-      final names = <String>{};
-      for (final dept in departments) {
-        if (dept is! Map) continue;
-        final members = (dept['members'] as List<dynamic>?) ?? const [];
-        for (final member in members) {
-          if (member is! Map) continue;
-          final name = (member['name'] ?? '').toString().trim();
-          if (name.isNotEmpty) names.add(name);
-        }
-      }
+      final members = await _teamService.getAllMembers();
+      final names =
+          members
+              .map((member) => member.name.trim())
+              .where((name) => name.isNotEmpty)
+              .toSet()
+              .toList()
+            ..sort();
+      final coordinators =
+          members
+              .where(
+                (member) => member.role.trim().toLowerCase() == 'coordinator',
+              )
+              .map((member) => member.name.trim())
+              .where((name) => name.isNotEmpty)
+              .toSet()
+              .toList()
+            ..sort();
       if (!mounted) return;
-      setState(() => _artistNames = names.toList()..sort());
+      setState(() {
+        _artistNames = names;
+        _coordinatorNames = coordinators;
+      });
     } catch (_) {
       // Keep the list empty — the Artist Name cell then edits as free text.
     }
@@ -523,6 +533,8 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     String apiKey,
     String newValue, {
     required String currentValue,
+    String? apiValue,
+    Map<String, dynamic> additionalUpdates = const {},
   }) async {
     // Guard against double-commit (Enter + focus-loss can fire in the same
     // frame): only the first commit for this cell proceeds.
@@ -532,7 +544,10 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     final current = (rawCurrent == '-' || rawCurrent == '—') ? '' : rawCurrent;
     setState(() => _editingCellKey = null);
     if (normalized == current) return;
-    final error = await controller.updateShot(shotId, {apiKey: normalized});
+    final error = await controller.updateShot(shotId, {
+      apiKey: (apiValue ?? normalized).trim(),
+      ...additionalUpdates,
+    });
     if (!context.mounted) return;
     if (error != null) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -559,8 +574,13 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     bool numeric = false,
     bool isDate = false,
     List<String>? options,
+    List<String>? suggestions,
+    bool editOnTap = false,
     List<String> Function(Map<String, dynamic> row)? optionsBuilder,
     String? Function(String value, Map<String, dynamic> row)? apiValueBuilder,
+    Map<String, dynamic> Function(String value, Map<String, dynamic> row)?
+    additionalUpdatesBuilder,
+    void Function(String shotId, String value)? onCommitOverride,
   }) {
     return DynamicTableField(
       key: key,
@@ -620,8 +640,16 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
           numeric: numeric,
           isDate: isDate,
           options: editorOptions,
+          suggestions: suggestions,
+          editOnTap: editOnTap,
           onStartEdit: () => _startCellEdit(shot.shotId, key),
           onCommit: (newValue) {
+            if (onCommitOverride != null) {
+              if (_editingCellKey != _cellKey(shot.shotId, key)) return;
+              setState(() => _editingCellKey = null);
+              onCommitOverride(shot.shotId, newValue);
+              return;
+            }
             final apiValue = apiValueBuilder?.call(newValue, row);
             _commitCellEdit(
               context,
@@ -629,8 +657,11 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
               shot.shotId,
               key,
               apiKey.isEmpty ? key : apiKey,
-              apiValue ?? newValue,
+              newValue,
               currentValue: (row[key] ?? '').toString(),
+              apiValue: apiValue,
+              additionalUpdates:
+                  additionalUpdatesBuilder?.call(newValue, row) ?? const {},
             );
           },
           onCancel: _cancelCellEdit,
@@ -1400,37 +1431,15 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                       140,
                       apiKey: 'shotCode',
                     ),
-                    DynamicTableField(
-                      key: 'priority',
-                      label: 'Priority',
-                      width: SizeConfig.scaleWidth(context, 120),
-                      builder: (context, value, row, rowIndex) {
-                        final shot = row['shot'] as ShotModel;
-                        final current = value == null ? '' : value.toString();
-                        return SingleChildScrollView(
-                          child: CustomDropdown<String>(
-                            compact: true,
-                            labelText: 'Priority',
-                            value: _priorityOptions.contains(current)
-                                ? current
-                                : null,
-                            items: _priorityOptions,
-                            itemToString: (v) => v,
-                            onChanged: _isArtist
-                                ? null
-                                : (v) {
-                                    if (v != null) {
-                                      // 'None' clears the priority (backend
-                                      // stores '' so the value is unset).
-                                      controller.updatePriority(
-                                        shot.shotId,
-                                        v == 'None' ? '' : v,
-                                      );
-                                    }
-                                  },
-                          ),
-                        );
-                      },
+                    _editableField(
+                      context,
+                      controller,
+                      'priority',
+                      'Priority',
+                      120,
+                      options: _priorityOptions,
+                      apiValueBuilder: (value, row) =>
+                          value == 'None' ? '' : value,
                     ),
                     _editableField(
                       context,
@@ -1438,11 +1447,38 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                       'coordinator',
                       'Coordinator',
                       110,
+                      suggestions: _coordinatorNames,
+                      editOnTap: true,
                     ),
-                    DynamicTableField(
-                      key: 'clientName',
-                      label: 'Client',
-                      width: SizeConfig.scaleWidth(context, 110),
+                    _editableField(
+                      context,
+                      controller,
+                      'clientName',
+                      'Client',
+                      110,
+                      apiKey: 'clientId',
+                      optionsBuilder: (row) => controller.clients
+                          .map((client) => client.clientName)
+                          .toSet()
+                          .toList(growable: false),
+                      apiValueBuilder: (value, row) {
+                        for (final client in controller.clients) {
+                          if (client.clientName == value) {
+                            return client.clientId;
+                          }
+                        }
+                        return value;
+                      },
+                      additionalUpdatesBuilder: (value, row) {
+                        final shot = row['shot'] as ShotModel;
+                        final selectedClient = controller.clients
+                            .where((client) => client.clientName == value)
+                            .firstOrNull;
+                        return selectedClient != null &&
+                                selectedClient.clientId != shot.clientId
+                            ? {'showId': ''}
+                            : const {};
+                      },
                     ),
                     _editableField(
                       context,
@@ -1674,31 +1710,14 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                       'From Comp',
                       110,
                     ),
-                    DynamicTableField(
-                      key: 'status',
-                      label: 'Status',
-                      width: SizeConfig.scaleWidth(context, 180),
-                      builder: (context, value, row, rowIndex) {
-                        final shot = row['shot'] as ShotModel;
-                        return SingleChildScrollView(
-                          child: CustomDropdown<String>(
-                            compact: true,
-                            labelText: 'Status',
-                            value: AppConstants.shotStatuses.contains(value)
-                                ? value as String
-                                : null,
-                            items: AppConstants.shotStatuses,
-                            itemToString: (st) => st,
-                            onChanged: _isArtist
-                                ? null
-                                : (v) {
-                                    if (v != null) {
-                                      controller.updateStatus(shot.shotId, v);
-                                    }
-                                  },
-                          ),
-                        );
-                      },
+                    _editableField(
+                      context,
+                      controller,
+                      'status',
+                      'Status',
+                      180,
+                      options: AppConstants.shotStatuses,
+                      onCommitOverride: controller.updateStatus,
                     ),
                   ],
                   rows: filteredRows,

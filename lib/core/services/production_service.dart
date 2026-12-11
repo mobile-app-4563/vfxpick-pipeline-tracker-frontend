@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 
 import '../constants/api_constants.dart';
@@ -232,14 +234,34 @@ class ProductionService {
     }
   }
 
-  /// Fetch the full production management grid (20 Excel-template columns).
+  /// Fetch the production management grid (20 Excel-template columns).
+  ///
+  /// With [limit] the backend returns one page of the filtered rows starting
+  /// at [offset], plus `total` and `hasMore` (infinite scroll). Without it the
+  /// whole (filtered) grid is returned — used by Excel export.
+  ///
+  /// [filters] is applied on the server; shape:
+  /// `{"department": "ROTO", "text": {key: query}, "chips": {key: [values]}}`.
   ///
   /// Stored dates are repaired on the way out (see [_repairStoredGridDates])
   /// because rows written before the day/month rule was fixed carry the day in
   /// the year's last two digits and would otherwise display as month-years.
-  Future<Map<String, dynamic>> getProductionGrid() async {
+  Future<Map<String, dynamic>> getProductionGrid({
+    int? limit,
+    int? offset,
+    Map<String, dynamic>? filters,
+  }) async {
     try {
-      final response = await _api.get(ApiConstants.productionGrid);
+      final params = <String, String>{
+        if (limit != null) 'limit': '$limit',
+        if (offset != null) 'offset': '$offset',
+        if (filters != null && filters.isNotEmpty)
+          'filters': jsonEncode(filters),
+      };
+      final response = await _api.get(
+        ApiConstants.productionGrid,
+        queryParams: params,
+      );
 
       if (response['success'] == true) {
         return {...response, 'rows': _repairStoredGridDates(response['rows'])};
@@ -252,6 +274,26 @@ class ProductionService {
     } catch (e) {
       debugPrint('ProductionService.getProductionGrid error: $e');
       return {'success': false, 'error': 'Failed to fetch production grid: $e'};
+    }
+  }
+
+  /// Distinct column values for the grid filter dialog's chip lists.
+  ///
+  /// Returns `values: {coordinator, month, status, workStation, tasks}` (each
+  /// a list of strings) and `reviewNotes: [{value, count}]`.
+  Future<Map<String, dynamic>> getProductionGridFilterOptions() async {
+    try {
+      final response = await _api.get(
+        ApiConstants.productionGridFilterOptions,
+      );
+      if (response['success'] == true) return response;
+      return {
+        'success': false,
+        'error': response['error'] ?? 'Failed to fetch filter options',
+      };
+    } catch (e) {
+      debugPrint('ProductionService.getProductionGridFilterOptions error: $e');
+      return {'success': false, 'error': 'Failed to fetch filter options: $e'};
     }
   }
 

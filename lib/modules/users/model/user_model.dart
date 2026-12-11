@@ -1,14 +1,19 @@
+/// A user as the backend returns it. [role] / [department] are display names
+/// resolved from the roles / departments tables; [roleId] / [departmentId]
+/// are the foreign keys stored on the user row.
 class UserModel {
   final String userId;
   final String name;
   final String email;
   final String department;
-  final String role; // Admin, Manager, Team Lead, Employee
+  final String role; // Admin, Production, Management, Supervisor, ...
   final String status; // Active, Disabled
   final String avatar; // Avatar initial or URL
   final String level; // Senior | Mid | Junior (artists only)
   final String phone;
   final String employeeId;
+  final int? roleId;
+  final int? departmentId;
 
   UserModel({
     required this.userId,
@@ -21,7 +26,11 @@ class UserModel {
     this.level = '',
     this.phone = '',
     this.employeeId = '',
+    this.roleId,
+    this.departmentId,
   });
+
+  bool get isActive => status == 'Active';
 
   UserModel copyWith({
     String? userId,
@@ -34,6 +43,8 @@ class UserModel {
     String? level,
     String? phone,
     String? employeeId,
+    int? roleId,
+    int? departmentId,
   }) {
     return UserModel(
       userId: userId ?? this.userId,
@@ -46,6 +57,8 @@ class UserModel {
       level: level ?? this.level,
       phone: phone ?? this.phone,
       employeeId: employeeId ?? this.employeeId,
+      roleId: roleId ?? this.roleId,
+      departmentId: departmentId ?? this.departmentId,
     );
   }
 
@@ -61,6 +74,8 @@ class UserModel {
       level: json['level'] ?? '',
       phone: json['phone'] ?? '',
       employeeId: json['employeeId'] ?? '',
+      roleId: (json['roleId'] as num?)?.toInt(),
+      departmentId: (json['departmentId'] as num?)?.toInt(),
     );
   }
 
@@ -76,6 +91,8 @@ class UserModel {
       'level': level,
       'phone': phone,
       'employeeId': employeeId,
+      'roleId': roleId,
+      'departmentId': departmentId,
     };
   }
 }

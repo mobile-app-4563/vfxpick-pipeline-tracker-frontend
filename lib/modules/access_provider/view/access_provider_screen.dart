@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../../core/constants/app_colors.dart';
-import '../../../core/constants/app_constants.dart';
 import '../../../core/providers/access_provider.dart';
 import '../../../core/utils/size_config.dart';
 import '../../../shared/widgets/empty_state_widget.dart';
@@ -113,7 +112,7 @@ class _AccessProviderScreenState extends State<AccessProviderScreen> {
     }
 
     final roles = access.roles;
-    final departments = List<String>.from(AppConstants.departments);
+    final departments = List<String>.from(access.departments);
     final routes = AccessProvider.orderedMenuRoutes;
     final rows = routes
         .map(
@@ -440,7 +439,7 @@ class _AccessProviderScreenState extends State<AccessProviderScreen> {
     BuildContext context,
     AccessProvider access,
   ) async {
-    final departments = List<String>.from(AppConstants.departments);
+    final departments = List<String>.from(access.departments);
     if (departments.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('No departments available yet.')),
@@ -534,7 +533,7 @@ class _AccessProviderScreenState extends State<AccessProviderScreen> {
   }
 
   bool _allDepartmentsImportEnabled(AccessProvider access) {
-    final departments = AppConstants.departments;
+    final departments = access.departments;
     if (departments.isEmpty) return access.importEnabled;
     return departments.every((dept) => access.importEnabledForDepartment(dept));
   }
@@ -562,7 +561,7 @@ class _AccessProviderScreenState extends State<AccessProviderScreen> {
     BuildContext context,
     AccessProvider access,
   ) async {
-    final departments = List<String>.from(AppConstants.departments);
+    final departments = List<String>.from(access.departments);
     if (departments.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('No departments available yet.')),
@@ -655,7 +654,7 @@ class _AccessProviderScreenState extends State<AccessProviderScreen> {
   }
 
   bool _allDepartmentsDeleteEnabled(AccessProvider access) {
-    final departments = AppConstants.departments;
+    final departments = access.departments;
     if (departments.isEmpty) return access.deleteEnabled;
     return departments.every((dept) => access.deleteEnabledForDepartment(dept));
   }

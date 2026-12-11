@@ -6,10 +6,12 @@ import 'custom_dropdown.dart';
 
 /// A single editable grid cell (shared by Production Management and Projects).
 ///
-/// Displays the value normally; on double-click it swaps to an editor:
-///  - [options] != null  → a compact dropdown (used by Status / Complexity)
-///  - [isDate]           → opens a date picker dialog directly
-///  - otherwise          → a compact [TextField]
+/// Displays the value normally; on double-click (or single-click when
+/// [editOnTap] is enabled) it swaps to an editor:
+///  - [options] != null     → a compact dropdown (used by Status / Complexity)
+///  - [suggestions] != null → a searchable autocomplete field
+///  - [isDate]              → opens a date picker dialog directly
+///  - otherwise             → a compact [TextField]
 /// Commits on Enter/focus-loss (text), selection (dropdown) or pick (date),
 /// and highlights while dirty (pending sync).
 ///
@@ -26,6 +28,8 @@ class GridEditableCell extends StatefulWidget {
   final bool isDate;
   final int? maxLines;
   final List<String>? options;
+  final List<String>? suggestions;
+  final bool editOnTap;
   final VoidCallback onStartEdit;
   final ValueChanged<String> onCommit;
   final VoidCallback onCancel;
@@ -41,6 +45,8 @@ class GridEditableCell extends StatefulWidget {
     this.isDate = false,
     this.maxLines,
     this.options,
+    this.suggestions,
+    this.editOnTap = false,
     required this.onStartEdit,
     required this.onCommit,
     required this.onCancel,
@@ -59,7 +65,10 @@ class _GridEditableCellState extends State<GridEditableCell> {
     super.initState();
     _controller = TextEditingController(text: _initialText);
     _focusNode = FocusNode()..addListener(_onFocusChange);
-    if (widget.isEditing && widget.options == null && !widget.isDate) {
+    if (widget.isEditing &&
+        widget.options == null &&
+        widget.suggestions == null &&
+        !widget.isDate) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _focusNode.requestFocus();
       });
@@ -180,8 +189,118 @@ class _GridEditableCellState extends State<GridEditableCell> {
     );
   }
 
+  Widget _buildAutocompleteEditor(BuildContext context, ColorScheme scheme) {
+    final suggestions = widget.suggestions!
+        .map((value) => value.trim())
+        .where((value) => value.isNotEmpty)
+        .toSet()
+        .toList();
+    final current = _initialText.trim();
+    final currentQuery = current.toLowerCase();
+    if (current.isNotEmpty && !suggestions.contains(current)) {
+      suggestions.add(current);
+    }
+    suggestions.sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+
+    return Autocomplete<String>(
+      initialValue: TextEditingValue(text: _initialText),
+      optionsBuilder: (value) {
+        final query = value.text.trim().toLowerCase();
+        return suggestions
+            .where(
+              (option) =>
+                  query.isEmpty ||
+                  query == currentQuery ||
+                  option.toLowerCase().contains(query),
+            )
+            .take(20);
+      },
+      onSelected: widget.onCommit,
+      optionsViewBuilder: (context, onSelected, options) => Align(
+        alignment: Alignment.topLeft,
+        child: Material(
+          elevation: 4,
+          color: scheme.surface,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 220),
+            child: ListView(
+              padding: EdgeInsets.zero,
+              shrinkWrap: true,
+              children: [
+                for (final option in options)
+                  ListTile(
+                    dense: true,
+                    title: Text(
+                      option,
+                      style: TextStyle(color: scheme.onSurface),
+                    ),
+                    onTap: () => onSelected(option),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+      fieldViewBuilder: (context, controller, focusNode, onFieldSubmitted) =>
+          TextField(
+            controller: controller,
+            focusNode: focusNode,
+            autofocus: true,
+            keyboardType: TextInputType.text,
+            maxLines: widget.maxLines,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: SizeConfig.fontSize(context, 12),
+              color: scheme.onSurface,
+            ),
+            decoration: _editorDecoration(context, scheme),
+            onSubmitted: (value) {
+              final query = value.trim().toLowerCase();
+              final hasSuggestions =
+                  query != currentQuery &&
+                  suggestions.any(
+                    (option) => option.toLowerCase().contains(query),
+                  );
+              if (hasSuggestions) {
+                onFieldSubmitted();
+              } else {
+                widget.onCommit(value);
+              }
+            },
+            onTapOutside: (_) => widget.onCommit(controller.text),
+          ),
+    );
+  }
+
+  InputDecoration _editorDecoration(
+    BuildContext context,
+    ColorScheme scheme,
+  ) => InputDecoration(
+    isDense: true,
+    contentPadding: EdgeInsets.symmetric(
+      horizontal: SizeConfig.scaleWidth(context, 6),
+      vertical: SizeConfig.scaleHeight(context, 6),
+    ),
+    filled: true,
+    fillColor: scheme.primaryContainer.withValues(alpha: 0.45),
+    border: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(SizeConfig.scaleWidth(context, 0)),
+      borderSide: BorderSide(color: scheme.primary, width: 1.5),
+    ),
+    enabledBorder: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(SizeConfig.scaleWidth(context, 0)),
+      borderSide: BorderSide(color: scheme.primary, width: 1.5),
+    ),
+    focusedBorder: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(SizeConfig.scaleWidth(context, 0)),
+      borderSide: BorderSide(color: scheme.primary, width: 2),
+    ),
+  );
+
   void _onFocusChange() {
-    if (!_focusNode.hasFocus && widget.isEditing) {
+    if (!_focusNode.hasFocus &&
+        widget.isEditing &&
+        widget.suggestions == null) {
       widget.onCommit(_controller.text);
     }
   }
@@ -192,6 +311,7 @@ class _GridEditableCellState extends State<GridEditableCell> {
     if (widget.isEditing &&
         !oldWidget.isEditing &&
         widget.options == null &&
+        widget.suggestions == null &&
         !widget.isDate) {
       _controller.text = _initialText;
       _controller.selection = TextSelection.collapsed(
@@ -221,6 +341,9 @@ class _GridEditableCellState extends State<GridEditableCell> {
       if (widget.options != null) {
         return _buildOptionEditor(context, scheme);
       }
+      if (widget.suggestions != null) {
+        return _buildAutocompleteEditor(context, scheme);
+      }
       return TextField(
         controller: _controller,
         focusNode: _focusNode,
@@ -233,33 +356,7 @@ class _GridEditableCellState extends State<GridEditableCell> {
           fontSize: SizeConfig.fontSize(context, 12),
           color: scheme.onSurface,
         ),
-        decoration: InputDecoration(
-          isDense: true,
-          contentPadding: EdgeInsets.symmetric(
-            horizontal: SizeConfig.scaleWidth(context, 6),
-            vertical: SizeConfig.scaleHeight(context, 6),
-          ),
-          filled: true,
-          fillColor: scheme.primaryContainer.withValues(alpha: 0.45),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(
-              SizeConfig.scaleWidth(context, 0),
-            ),
-            borderSide: BorderSide(color: scheme.primary, width: 1.5),
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(
-              SizeConfig.scaleWidth(context, 0),
-            ),
-            borderSide: BorderSide(color: scheme.primary, width: 1.5),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(
-              SizeConfig.scaleWidth(context, 0),
-            ),
-            borderSide: BorderSide(color: scheme.primary, width: 2),
-          ),
-        ),
+        decoration: _editorDecoration(context, scheme),
         onSubmitted: (value) => widget.onCommit(value),
         onTapOutside: (_) => widget.onCommit(_controller.text),
       );
@@ -268,6 +365,8 @@ class _GridEditableCellState extends State<GridEditableCell> {
     return Tooltip(
       message: widget.isDate
           ? _tooltipMessage('Double-click to pick date')
+          : widget.editOnTap
+          ? _tooltipMessage('Click to edit')
           : _tooltipMessage('Double-click to edit'),
       waitDuration: const Duration(milliseconds: 600),
       // Keep the hint out of the semantics tree so it never merges into the
@@ -275,7 +374,12 @@ class _GridEditableCellState extends State<GridEditableCell> {
       excludeFromSemantics: true,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onDoubleTap: widget.isDate ? _pickDate : widget.onStartEdit,
+        onTap: widget.editOnTap ? widget.onStartEdit : null,
+        onDoubleTap: widget.editOnTap
+            ? null
+            : widget.isDate
+            ? _pickDate
+            : widget.onStartEdit,
         child: Container(
           padding: EdgeInsets.symmetric(
             horizontal: SizeConfig.scaleWidth(context, 4),

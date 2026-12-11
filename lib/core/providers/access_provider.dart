@@ -19,7 +19,7 @@ class AccessProvider extends ChangeNotifier {
     '/reports',
     '/teams',
     '/notifications',
-    '/user-register',
+    '/user-management',
     '/access-provider',
     '/inventory',
     '/profile',
@@ -38,7 +38,7 @@ class AccessProvider extends ChangeNotifier {
     '/reports',
     '/teams',
     '/notifications',
-    '/user-register',
+    '/user-management',
     '/access-provider',
     '/inventory',
     '/profile',
@@ -64,7 +64,7 @@ class AccessProvider extends ChangeNotifier {
     '/reports',
     '/teams',
     '/notifications',
-    '/user-register',
+    '/user-management',
     '/inventory',
     '/profile',
   };
@@ -92,6 +92,12 @@ class AccessProvider extends ChangeNotifier {
   // normalized to upper case. A department with no entry yet defaults to
   // EVERY menu, so brand-new departments keep their users on role defaults.
   final Map<String, Set<String>> _departmentMenus = {};
+  // Department names exactly as the backend's departments table holds them
+  // (drives the matrix columns and the payload, so runtime-added departments
+  // are saved too).
+  List<String> _departmentNames = [];
+  // Menu labels from the backend's menus table, keyed by route.
+  final Map<String, String> _menuLabels = {};
   String? _errorMessage;
   String? _auditErrorMessage;
 
@@ -129,6 +135,12 @@ class AccessProvider extends ChangeNotifier {
 
   String? get errorMessage => _errorMessage;
 
+  /// Every department, from the backend (falls back to the registration
+  /// options before the first load).
+  List<String> get departments => List<String>.unmodifiable(
+    _departmentNames.isNotEmpty ? _departmentNames : AppConstants.departments,
+  );
+
   AccessProvider() {
     _resetDefaults();
   }
@@ -157,8 +169,12 @@ class AccessProvider extends ChangeNotifier {
   Set<String> get _safeServerRoutes =>
       _serverRoutes ??= Set<String>.from(orderedMenuRoutes);
 
+  /// Older builds stored the "Add Users" menu as /register or
+  /// /user-register; both are now User Management.
   String _normalizeClientRoute(String route) {
-    if (route == '/register') return '/user-register';
+    if (route == '/register' || route == '/user-register') {
+      return '/user-management';
+    }
     return route;
   }
 
@@ -241,20 +257,8 @@ class AccessProvider extends ChangeNotifier {
   /// their users on role defaults until the admin toggles menus off.
   Set<String> departmentMenuRoutes(String? department) {
     final key = (department ?? '').trim().toUpperCase();
-    if (key.isEmpty) {
-      return Set<String>.from(orderedMenuRoutes);
-    }
-    final direct = _departmentMenus[key];
-    if (direct != null) {
-      return Set<String>.from(direct);
-    }
-    final normalized = _departmentMenus.entries
-        .where((e) => e.key.toUpperCase() == key)
-        .toList(growable: false);
-    if (normalized.isNotEmpty) {
-      return Set<String>.from(normalized.first.value);
-    }
-    return Set<String>.from(orderedMenuRoutes);
+    final configured = key.isEmpty ? null : _departmentMenus[key];
+    return Set<String>.from(configured ?? _allKnownRoutes);
   }
 
   /// Department-level menu access. Falls back to true (every menu) when the
@@ -268,6 +272,8 @@ class AccessProvider extends ChangeNotifier {
     if (route == '/tasks' && isArtistRole(role)) {
       return 'My Tasks';
     }
+    final serverLabel = _menuLabels[route];
+    if (serverLabel != null && serverLabel.isNotEmpty) return serverLabel;
     switch (route) {
       case '/home':
         return 'Home';
@@ -291,8 +297,8 @@ class AccessProvider extends ChangeNotifier {
         return 'Teams';
       case '/notifications':
         return 'Notifications';
-      case '/user-register':
-        return 'Add Users';
+      case '/user-management':
+        return 'User Management';
       case '/access-provider':
         return 'Access Provider';
       case '/inventory':
@@ -363,6 +369,7 @@ class AccessProvider extends ChangeNotifier {
         _applyDepartmentDelete(response['departments']);
         _applyDepartmentImport(response['importDepartments']);
         _applyDepartmentMenus(response['departmentMenus']);
+        _applyMenuLabels(response['menus']);
         _loadedFromApi = true;
         _errorMessage = null;
         return true;
@@ -460,33 +467,6 @@ class AccessProvider extends ChangeNotifier {
       _loadedFromApi = true;
       return true;
     } on ApiException catch (e) {
-      final message = e.message.toLowerCase();
-      final invalidRoute = message.contains('invalid route');
-      final mentionsUserRegister = message.contains('/user-register');
-      final mentionsRegister =
-          message.contains('/register') && !mentionsUserRegister;
-
-      if (invalidRoute && (mentionsUserRegister || mentionsRegister)) {
-        try {
-          final response = await _api.put(
-            ApiConstants.accessPermissions,
-            _buildPermissionsPayload(
-              forceLegacyRegisterAlias: mentionsUserRegister,
-            ),
-          );
-          _applyPermissionsResponse(response);
-          _loadedFromApi = true;
-          _errorMessage = null;
-          return true;
-        } on ApiException catch (retryError) {
-          _errorMessage = retryError.message;
-          return false;
-        } catch (retryError) {
-          _errorMessage = retryError.toString();
-          return false;
-        }
-      }
-
       _errorMessage = e.message;
       return false;
     } catch (e) {
@@ -498,32 +478,35 @@ class AccessProvider extends ChangeNotifier {
     }
   }
 
-  Map<String, dynamic> _buildPermissionsPayload({
-    bool forceLegacyRegisterAlias = false,
-  }) {
+  /// Every route the backend knows plus the app's own menu routes. Permission
+  /// sets keep ALL of these — including menus this app has no screen for
+  /// (e.g. /dashboard, /hrms) — so saving the matrix never silently revokes
+  /// them. Only the sidebar / matrix rows are limited to [orderedMenuRoutes].
+  Set<String> get _allKnownRoutes => {
+    ..._safeServerRoutes,
+    ...orderedMenuRoutes,
+  };
+
+  Map<String, dynamic> _buildPermissionsPayload() {
+    final serverRoutes = _safeServerRoutes;
+    List<String> forServer(Iterable<String> routes) => routes
+        .map(_normalizeClientRoute)
+        .where(serverRoutes.contains)
+        .toSet()
+        .toList(growable: false);
+
     return {
       'permissions': {
         for (final role in _roles)
-          role: allowedMenuRoutes(role)
-              .map((route) {
-                final normalizedRoute = _normalizeClientRoute(route);
-                if (normalizedRoute == '/user-register') {
-                  if (forceLegacyRegisterAlias) return '/register';
-                  return '/user-register';
-                }
-                return normalizedRoute;
-              })
-              .where(
-                (route) =>
-                    _safeServerRoutes.contains(route) ||
-                    route == '/user-register',
-              )
-              .toSet()
-              .toList(growable: false),
+          role: forServer(
+            isAdminRole(role)
+                ? serverRoutes
+                : (_roleRoutesFor(role) ?? _allKnownRoutes),
+          ),
       },
       'departmentMenus': {
-        for (final department in AppConstants.departments)
-          department: departmentMenuRoutes(department).toList(growable: false),
+        for (final department in departments)
+          department: forServer(departmentMenuRoutes(department)),
       },
     };
   }
@@ -740,21 +723,35 @@ class AccessProvider extends ChangeNotifier {
   void _applyDepartmentMenus(dynamic raw) {
     if (raw is! Map) return;
     _departmentMenus.clear();
+    final names = <String>[];
+    final known = _allKnownRoutes;
     for (final entry in raw.entries) {
-      final key = entry.key.toString().trim().toUpperCase();
-      if (key.isEmpty) continue;
+      final name = entry.key.toString().trim();
+      if (name.isEmpty) continue;
+      names.add(name);
       final rawRoutes = entry.value;
       if (rawRoutes is List) {
         final routes = rawRoutes
-            .map((r) => r.toString())
-            .map(_normalizeClientRoute)
-            .where(
-              (r) => orderedMenuRoutes.contains(r) || r == '/user-register',
-            )
+            .map((r) => _normalizeClientRoute(r.toString()))
+            .where(known.contains)
             .toSet();
         if (routes.isNotEmpty) {
-          _departmentMenus[key] = routes;
+          _departmentMenus[name.toUpperCase()] = routes;
         }
+      }
+    }
+    // The backend sends every department in the departments table.
+    _departmentNames = names;
+  }
+
+  void _applyMenuLabels(dynamic raw) {
+    if (raw is! List) return;
+    _menuLabels.clear();
+    for (final item in raw.whereType<Map>()) {
+      final route = item['route']?.toString();
+      final label = item['label']?.toString();
+      if (route != null && label != null) {
+        _menuLabels[_normalizeClientRoute(route)] = label;
       }
     }
   }
@@ -776,7 +773,7 @@ class AccessProvider extends ChangeNotifier {
 
     final target = _departmentMenus.putIfAbsent(
       normalizedDept,
-      () => Set<String>.from(orderedMenuRoutes),
+      () => Set<String>.from(_allKnownRoutes),
     );
     if (allowed) {
       target.add(route);
@@ -826,6 +823,7 @@ class AccessProvider extends ChangeNotifier {
     _applyDepartmentDelete(response['departments']);
     _applyDepartmentImport(response['importDepartments']);
     _applyDepartmentMenus(response['departmentMenus']);
+    _applyMenuLabels(response['menus']);
     _applyAuditLogsPayload(response['logs']);
   }
 
@@ -844,7 +842,7 @@ class AccessProvider extends ChangeNotifier {
     List<String>? rolesFromApi,
   }) {
     _roleRoutes.clear();
-    final validRoutes = Set<String>.from(orderedMenuRoutes);
+    final validRoutes = _allKnownRoutes;
     final roleSet = <String>{...AppConstants.userRoles};
     for (final role in permissions.keys) {
       roleSet.add(role.toString());

@@ -1,11 +1,10 @@
 class ApiConstants {
   static const String baseUrlPersonalLaptop =
-      'https://hhdzqff9-3000.inc1.devtunnels.ms/api';
+      'https://594h60j1-3000.inc1.devtunnels.ms/api';
   static const String baseUrlServer = 'http://192.168.1.15:3000/api';
   static const String baseUrlLocalhost = 'http://localhost:3000/api';
   static const String baseUrl = baseUrlServer;
   static const String login = '/auth/login';
-  static const String register = '/auth/register';
   static const String logout = '/auth/logout';
   static const String authMe = '/auth/me';
   static const String authOptions = '/auth/options';
@@ -44,6 +43,11 @@ class ApiConstants {
   static String biddingApprove(String shotId) =>
       '/bidding/shot/$shotId/approve';
   static String biddingReject(String shotId) => '/bidding/shot/$shotId/reject';
+  // User Management (users / roles / departments tables).
+  static const String users = '/users';
+  static const String usersLookups = '/users/lookups';
+  static String user(String userId) => '/users/$userId';
+  static String userStatus(String userId) => '/users/$userId/status';
   static const String teams = '/teams';
   static String teamMember(String userId) => '/teams/$userId';
   static const String reviewDepartment = '/review/department';
@@ -79,6 +83,8 @@ class ApiConstants {
   static const String production = '/production';
   static const String productionGrid = '/production/grid';
   static const String productionGridSync = '/production/grid/sync';
+  static const String productionGridFilterOptions =
+      '/production/grid/filter-options';
   static const String productionGridBulkUpsert = '/production/grid/bulk-upsert';
   static const String productionGridBulkDelete = '/production/grid/bulk-delete';
   static String productionGridRow(String gridId) => '/production/grid/$gridId';

@@ -6,7 +6,6 @@ import '../../modules/access_provider/view/access_provider_screen.dart';
 import '../../modules/audit_logs/view/audit_logs_screen.dart';
 import '../../modules/auth/controller/auth_controller.dart';
 import '../../modules/auth/view/login_screen.dart';
-import '../../modules/auth/view/register_screen.dart';
 import '../../modules/assets/view/assets_screen.dart';
 import '../../modules/bidding/view/bidding_screen.dart';
 import '../../modules/feedback/view/feedback_screen.dart';
@@ -20,6 +19,7 @@ import '../../modules/tasks/view/tasks_screen.dart';
 import '../../modules/teams/view/teams_screen.dart';
 import '../../modules/inventory/view/inventory_screen.dart';
 import '../../modules/profile/view/profile_screen.dart';
+import '../../modules/user_management/view/user_management_screen.dart';
 import '../../shared/widgets/main_layout.dart';
 
 class AppRoutes {
@@ -37,7 +37,9 @@ class AppRoutes {
         final role = authController.currentUser?.role ?? '';
         final department = authController.currentUser?.department;
         final path = state.uri.path;
-        final isGoingToAuth = path == '/login' || path == '/register';
+        // Self-registration was removed: accounts are created from
+        // User Management, so /login is the only unauthenticated page.
+        final isGoingToAuth = path == '/login';
 
         if (authController.hasToken && authController.hasExpiredToken) {
           authController.expireSession();
@@ -56,10 +58,6 @@ class AppRoutes {
         GoRoute(
           path: '/login',
           builder: (context, state) => const LoginScreen(),
-        ),
-        GoRoute(
-          path: '/register',
-          builder: (context, state) => const RegisterScreen(),
         ),
         ShellRoute(
           builder: (context, state, child) =>
@@ -119,8 +117,8 @@ class AppRoutes {
               builder: (context, state) => const InventoryScreen(),
             ),
             GoRoute(
-              path: '/user-register',
-              builder: (context, state) => const RegisterScreen(),
+              path: '/user-management',
+              builder: (context, state) => const UserManagementScreen(),
             ),
             GoRoute(
               path: '/profile',

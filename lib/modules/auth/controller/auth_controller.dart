@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
 import '../../../core/constants/app_constants.dart';
 import '../../../core/constants/api_constants.dart';
 import '../../../core/services/api_controller.dart';
@@ -94,9 +95,9 @@ class AuthController extends ChangeNotifier {
       if (parts.length != 3) return true;
 
       final normalized = base64Url.normalize(parts[1]);
-      final payload =
-          jsonDecode(utf8.decode(base64Url.decode(normalized)))
-              as Map<String, dynamic>;
+      final payload = jsonDecode(
+        utf8.decode(base64Url.decode(normalized)),
+      ) as Map<String, dynamic>;
 
       final exp = payload['exp'];
       if (exp == null) return true;
@@ -184,52 +185,8 @@ class AuthController extends ChangeNotifier {
     }
   }
 
-  // Register / Sign Up Method
-  Future<bool> register({
-    required String fullName,
-    required String email,
-    required String phone,
-    required String employeeId,
-    required String department,
-    required String role,
-    required String password,
-  }) async {
-    _isLoading = true;
-    _errorMessage = null;
-    notifyListeners();
-
-    try {
-      final response = await _api.post(ApiConstants.register, {
-        'fullName': fullName,
-        'email': email.trim().toLowerCase(),
-        'phone': phone,
-        'employeeId': employeeId,
-        'department': department,
-        'role': role,
-        'password': password,
-      });
-
-      _api.setToken(response['token'] as String);
-      _currentUser = UserModel.fromJson(
-        response['user'] as Map<String, dynamic>,
-      );
-      await _persistSession(response['token'] as String, _currentUser!);
-      await _refreshDynamicOptions();
-      _isLoading = false;
-      notifyListeners();
-      return true;
-    } on ApiException catch (e) {
-      _errorMessage = e.message;
-      _isLoading = false;
-      notifyListeners();
-      return false;
-    } catch (e) {
-      _errorMessage = e.toString();
-      _isLoading = false;
-      notifyListeners();
-      return false;
-    }
-  }
+  // Accounts are created from User Management (UserManagementController),
+  // never by self-registration.
 
   Future<Map<String, List<String>>> fetchRegistrationOptions() async {
     try {
