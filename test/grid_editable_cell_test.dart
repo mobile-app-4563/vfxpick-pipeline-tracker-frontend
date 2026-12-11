@@ -99,6 +99,47 @@ void main() {
     expect(committedValue, 'Alice Johnson');
   });
 
+  testWidgets('autocomplete exposes every user in white and black styling', (
+    tester,
+  ) async {
+    final users = List.generate(25, (index) => 'Coordinator $index');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData.dark(),
+        home: Scaffold(
+          body: GridEditableCell(
+            fieldKey: 'coordinator',
+            shotId: 'shot-1',
+            displayValue: '',
+            isEditing: true,
+            isDirty: false,
+            numeric: false,
+            suggestions: users,
+            onStartEdit: () {},
+            onCommit: (_) {},
+            onCancel: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final finalUser = find.text('Coordinator 24');
+    await tester.scrollUntilVisible(
+      finalUser,
+      80,
+      scrollable: find.byType(Scrollable).last,
+    );
+
+    expect(finalUser, findsOneWidget);
+    final menuMaterial = tester.widget<Material>(
+      find.ancestor(of: finalUser, matching: find.byType(Material)).first,
+    );
+    expect(menuMaterial.color, Colors.white);
+    expect(tester.widget<Text>(finalUser).style?.color, Colors.black);
+  });
+
   for (final useDataTable2 in [false, true]) {
     testWidgets(
       'single-tap coordinator edit works in table mode $useDataTable2',

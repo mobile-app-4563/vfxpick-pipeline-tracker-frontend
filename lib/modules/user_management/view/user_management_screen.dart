@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:excel/excel.dart' hide Border;
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -18,6 +20,7 @@ import '../../auth/controller/auth_controller.dart';
 import '../../users/model/user_model.dart';
 import '../controller/user_management_controller.dart';
 import '../model/user_lookups.dart';
+import '../utils/user_import_parser.dart';
 
 /// User Management: every user with their role and department, plus
 /// Add / Edit / Enable-Disable and creation of roles and departments.
@@ -34,6 +37,7 @@ class UserManagementScreen extends StatefulWidget {
 class _UserManagementScreenState extends State<UserManagementScreen> {
   final TextEditingController _searchController = TextEditingController();
   Timer? _searchDebounce;
+  bool _isImportingUsers = false;
 
   @override
   void initState() {
@@ -163,6 +167,263 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
     _showMessage(error ?? 'Department "${result.name}" added.');
   }
 
+  Future<void> _pickAndImportUsers() async {
+    if (_isImportingUsers) return;
+    setState(() => _isImportingUsers = true);
+    try {
+      final result = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['xlsx'],
+        withData: true,
+      );
+      if (result == null || result.files.isEmpty || !mounted) return;
+      final bytes = result.files.first.bytes;
+      if (bytes == null || bytes.isEmpty) {
+        throw const FormatException('The selected file contains no data.');
+      }
+
+      final workbook = Excel.decodeBytes(bytes);
+      ParsedUserImport? parsed;
+      FormatException? parseError;
+      for (final sheet in workbook.sheets.values) {
+        try {
+          parsed = parseUserImportRows(
+            sheet.rows
+                .map(
+                  (row) => row
+                      .map((cell) => cell?.value?.toString() ?? '')
+                      .toList(growable: false),
+                )
+                .toList(growable: false),
+          );
+          break;
+        } on FormatException catch (error) {
+          parseError = error;
+        }
+      }
+      if (parsed == null) {
+        throw parseError ??
+            const FormatException('No worksheet was found in the file.');
+      }
+
+      final confirmed = await _confirmUserImport(parsed);
+      if (confirmed != true || !mounted) return;
+
+      final controller = context.read<UserManagementController>();
+      final lookups = controller.lookups;
+      final importRows = <Map<String, dynamic>>[];
+      final mappingErrors = <String>[];
+      for (var index = 0; index < parsed.rows.length; index++) {
+        final values = parsed.valuesForRow(parsed.rows[index]);
+        final excelRow = parsed.headerRowNumber + index + 1;
+        final rowErrorCount = mappingErrors.length;
+        final row = <String, dynamic>{
+          'sourceRow': excelRow,
+          for (final field in const [
+            'name',
+            'email',
+            'phone',
+            'employeeId',
+            'level',
+            'password',
+          ])
+            if (parsed.fieldColumns.containsKey(field))
+              field: values[field] ?? '',
+        };
+
+        final roleName = values['role']?.trim() ?? '';
+        final rawRoleId = values['roleId']?.trim() ?? '';
+        if (roleName.isNotEmpty) {
+          final role = lookups.roles.where(
+            (option) => option.name.toLowerCase() == roleName.toLowerCase(),
+          );
+          if (role.isEmpty) {
+            mappingErrors.add('Row $excelRow: unknown role "$roleName".');
+          } else {
+            row['roleId'] = role.first.roleId;
+          }
+        } else if (rawRoleId.isNotEmpty) {
+          final roleId = int.tryParse(rawRoleId);
+          if (roleId == null || lookups.roleById(roleId) == null) {
+            mappingErrors.add('Row $excelRow: unknown Role ID "$rawRoleId".');
+          } else {
+            row['roleId'] = roleId;
+          }
+        }
+
+        final departmentName = values['department']?.trim() ?? '';
+        final rawDepartmentId = values['departmentId']?.trim() ?? '';
+        if (departmentName.isNotEmpty) {
+          final department = lookups.departments.where(
+            (option) =>
+                option.name.toLowerCase() == departmentName.toLowerCase(),
+          );
+          if (department.isEmpty) {
+            mappingErrors.add(
+              'Row $excelRow: unknown department "$departmentName".',
+            );
+          } else {
+            row['departmentId'] = department.first.departmentId;
+          }
+        } else if (rawDepartmentId.isNotEmpty) {
+          final departmentId = int.tryParse(rawDepartmentId);
+          if (departmentId == null ||
+              lookups.departmentById(departmentId) == null) {
+            mappingErrors.add(
+              'Row $excelRow: unknown Department ID "$rawDepartmentId".',
+            );
+          } else {
+            row['departmentId'] = departmentId;
+          }
+        }
+
+        final rawStatus = values['status']?.trim() ?? '';
+        if (rawStatus.isNotEmpty) {
+          final normalizedStatus = rawStatus.toLowerCase();
+          if (['active', 'enabled', 'true', '1'].contains(normalizedStatus)) {
+            row['status'] = 'Active';
+          } else if ([
+            'disabled',
+            'inactive',
+            'false',
+            '0',
+          ].contains(normalizedStatus)) {
+            row['status'] = 'Disabled';
+          } else {
+            mappingErrors.add('Row $excelRow: unknown status "$rawStatus".');
+          }
+        }
+        if (mappingErrors.length == rowErrorCount) importRows.add(row);
+      }
+
+      final report = importRows.isEmpty
+          ? const UserImportReport(created: 0, updated: 0, errors: [])
+          : await controller.importUsers(
+              importRows,
+              currentUserId: context.read<AuthController>().currentUser?.userId,
+            );
+      if (!mounted) return;
+      await _showUserImportReport(report, [...mappingErrors, ...report.errors]);
+    } on FormatException catch (error) {
+      _showMessage(error.message);
+    } catch (error) {
+      _showMessage('Could not import users: $error');
+    } finally {
+      if (mounted) setState(() => _isImportingUsers = false);
+    }
+  }
+
+  Future<bool?> _confirmUserImport(ParsedUserImport parsed) {
+    final previewCount = parsed.rows.length < 50 ? parsed.rows.length : 50;
+    final fields = [
+      for (var index = 0; index < parsed.headers.length; index++)
+        DynamicTableField(
+          key: 'column_$index',
+          label: parsed.headers[index].isEmpty
+              ? 'Column ${index + 1}'
+              : parsed.headers[index],
+          width: 150,
+        ),
+    ];
+    final previewRows = [
+      for (final values in parsed.rows.take(previewCount))
+        <String, dynamic>{
+          for (var index = 0; index < parsed.headers.length; index++)
+            'column_$index': index < values.length ? values[index] : '',
+        },
+    ];
+    return showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Preview user import'),
+        content: SizedBox(
+          width: MediaQuery.of(context).size.width * 0.8,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${parsed.rows.length} row(s) found. Existing emails will be '
+                'updated; new accounts need Role, Department and Password.',
+              ),
+              if (parsed.rows.length > previewCount)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text('Showing the first $previewCount rows.'),
+                ),
+              const SizedBox(height: 10),
+              SizedBox(
+                height: 330,
+                child: SingleChildScrollView(
+                  child: DynamicDataTable(
+                    fields: fields,
+                    rows: previewRows,
+                    rowsPerPage: 0,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text('Import ${parsed.rows.length} users'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showUserImportReport(
+    UserImportReport report,
+    List<String> errors,
+  ) async {
+    final summary =
+        '${report.created} created, ${report.updated} updated, '
+        '${errors.length} row(s) with issues.';
+    if (errors.isEmpty) {
+      _showMessage('User import complete: $summary');
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('User import completed with issues'),
+        content: SizedBox(
+          width: 520,
+          height: 320,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(summary),
+              const SizedBox(height: 8),
+              Expanded(
+                child: ListView.builder(
+                  itemCount: errors.length,
+                  itemBuilder: (context, index) => Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 3),
+                    child: Text(errors[index]),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
   // ─── Build ────────────────────────────────────────────────────────────────
 
   @override
@@ -239,6 +500,19 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
           spacing: SizeConfig.scaleWidth(context, 8),
           runSpacing: SizeConfig.scaleHeight(context, 8),
           children: [
+            OutlinedButton.icon(
+              onPressed: controller.isLoading || _isImportingUsers
+                  ? null
+                  : _pickAndImportUsers,
+              icon: _isImportingUsers
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.upload_file_outlined),
+              label: const Text('Import Excel'),
+            ),
             OutlinedButton.icon(
               onPressed: controller.isLoading ? null : _addRole,
               icon: const Icon(Icons.badge_outlined),

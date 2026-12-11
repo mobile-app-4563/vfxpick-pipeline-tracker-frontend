@@ -8,13 +8,16 @@ import 'dark_grid.dart';
 import 'filter_icon.dart';
 import 'sortable_header.dart';
 
-typedef DynamicFieldBuilder =
-    Widget Function(
-      BuildContext context,
-      dynamic value,
-      Map<String, dynamic> row,
-      int rowIndex,
-    );
+typedef DynamicFieldBuilder = Widget Function(
+  BuildContext context,
+  dynamic value,
+  Map<String, dynamic> row,
+  int rowIndex,
+);
+typedef DynamicCellDoubleTap = void Function(
+  Map<String, dynamic> row,
+  int rowIndex,
+);
 
 class DynamicTableField {
   final String key;
@@ -22,6 +25,7 @@ class DynamicTableField {
   final double? width;
   final bool numeric;
   final DynamicFieldBuilder? builder;
+  final DynamicCellDoubleTap? onCellDoubleTap;
   final List<FilterOption>? filterOptions;
   final bool? filterRequired;
 
@@ -35,6 +39,7 @@ class DynamicTableField {
     this.width,
     this.numeric = false,
     this.builder,
+    this.onCellDoubleTap,
     this.filterOptions,
     this.filterRequired,
     this.sortable = true,
@@ -398,7 +403,15 @@ class _DynamicDataTableState extends State<DynamicDataTable> {
               }
               // Centre every cell's content horizontally (the DataTable
               // already centres it vertically).
-              return DataCell(Center(child: child));
+              Widget cell = Center(child: child);
+              if (field.onCellDoubleTap != null) {
+                cell = GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onDoubleTap: () => field.onCellDoubleTap!(row, index),
+                  child: cell,
+                );
+              }
+              return DataCell(cell);
             }).toList(),
           );
         }),
@@ -520,7 +533,16 @@ class _DynamicDataTableState extends State<DynamicDataTable> {
                     }
                     // Centre every cell's content horizontally (DataTable2
                     // already centres it vertically).
-                    return mui.DataCell(Center(child: child));
+                    Widget cell = Center(child: child);
+                    if (field.onCellDoubleTap != null) {
+                      cell = GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onDoubleTap: () =>
+                            field.onCellDoubleTap!(row, rowIndex),
+                        child: cell,
+                      );
+                    }
+                    return mui.DataCell(cell);
                   })
                   .toList(growable: false),
             );
@@ -672,6 +694,13 @@ class _DynamicDataTableState extends State<DynamicDataTable> {
         child: Center(child: child),
       ),
     );
+    if (field.onCellDoubleTap != null) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onDoubleTap: () => field.onCellDoubleTap!(row, rowIndex),
+        child: cell,
+      );
+    }
     // Double-tap-to-edit on plain-text cells (builder cells like dropdowns
     // keep their own interactions).
     if (widget.onRowDoubleTap != null && field.builder == null) {

@@ -667,6 +667,11 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
           onCancel: _cancelCellEdit,
         );
       },
+      onCellDoubleTap: (row, _) {
+        if (_isArtist) return;
+        final shot = row['shot'] as ShotModel;
+        _startCellEdit(shot.shotId, key);
+      },
     );
   }
 

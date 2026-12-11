@@ -189,7 +189,8 @@ class _GridEditableCellState extends State<GridEditableCell> {
     );
   }
 
-  Widget _buildAutocompleteEditor(BuildContext context, ColorScheme scheme) {
+  Widget _buildAutocompleteEditor(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     final suggestions = widget.suggestions!
         .map((value) => value.trim())
         .where((value) => value.isNotEmpty)
@@ -206,21 +207,19 @@ class _GridEditableCellState extends State<GridEditableCell> {
       initialValue: TextEditingValue(text: _initialText),
       optionsBuilder: (value) {
         final query = value.text.trim().toLowerCase();
-        return suggestions
-            .where(
-              (option) =>
-                  query.isEmpty ||
-                  query == currentQuery ||
-                  option.toLowerCase().contains(query),
-            )
-            .take(20);
+        return suggestions.where(
+          (option) =>
+              query.isEmpty ||
+              query == currentQuery ||
+              option.toLowerCase().contains(query),
+        );
       },
       onSelected: widget.onCommit,
       optionsViewBuilder: (context, onSelected, options) => Align(
         alignment: Alignment.topLeft,
         child: Material(
           elevation: 4,
-          color: scheme.surface,
+          color: Colors.white,
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxHeight: 220),
             child: ListView(
@@ -232,7 +231,7 @@ class _GridEditableCellState extends State<GridEditableCell> {
                     dense: true,
                     title: Text(
                       option,
-                      style: TextStyle(color: scheme.onSurface),
+                      style: const TextStyle(color: Colors.black),
                     ),
                     onTap: () => onSelected(option),
                   ),
@@ -342,7 +341,7 @@ class _GridEditableCellState extends State<GridEditableCell> {
         return _buildOptionEditor(context, scheme);
       }
       if (widget.suggestions != null) {
-        return _buildAutocompleteEditor(context, scheme);
+        return _buildAutocompleteEditor(context);
       }
       return TextField(
         controller: _controller,

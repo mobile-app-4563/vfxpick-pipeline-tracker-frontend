@@ -1695,6 +1695,18 @@ class _ProductionManagementScreenState
       spacing: SizeConfig.scaleWidth(context, 12),
       runSpacing: SizeConfig.scaleHeight(context, 12),
       children: [
+        OutlinedButton.icon(
+          onPressed: _selectionRect == null && _selectedGridIds.isEmpty
+              ? null
+              : _copySelection,
+          icon: const Icon(Icons.copy_outlined),
+          label: const Text('Copy'),
+        ),
+        OutlinedButton.icon(
+          onPressed: _selectionFocus == null ? null : _pasteFromClipboard,
+          icon: const Icon(Icons.content_paste_outlined),
+          label: const Text('Paste'),
+        ),
         ElevatedButton.icon(
           style: ElevatedButton.styleFrom(
             backgroundColor: AppColors.brandGreen,
@@ -2088,6 +2100,10 @@ class _ProductionManagementScreenState
           ),
         );
       },
+      onCellDoubleTap: (row, _) {
+        final shotId = row['shotId']?.toString() ?? '';
+        if (shotId.isNotEmpty) _startEditing(shotId, key);
+      },
     );
   }
 
@@ -2277,6 +2293,52 @@ class _ProductionManagementScreenState
   }
 
   Future<void> _copySelection() async {
+    if (_selectedGridIds.isNotEmpty) {
+      final orderedEntries =
+          _rowsByDisplayIndex.entries
+              .where(
+                (entry) => _selectedGridIds.contains(
+                  entry.value['shotId']?.toString() ?? '',
+                ),
+              )
+              .toList()
+            ..sort((a, b) => a.key.compareTo(b.key));
+      final selectedRowsById = <String, Map<String, dynamic>>{
+        for (final entry in orderedEntries)
+          entry.value['shotId']?.toString() ?? '': entry.value,
+      };
+      for (final row in _rows) {
+        final shotId = row['shotId']?.toString() ?? '';
+        if (_selectedGridIds.contains(shotId)) {
+          selectedRowsById.putIfAbsent(shotId, () => row);
+        }
+      }
+      final selectedRows = selectedRowsById.values.toList(growable: false);
+      if (selectedRows.isEmpty) return;
+      final lines = selectedRows
+          .map(
+            (row) => _selectableColumnKeys
+                .map(
+                  (key) =>
+                      _copyText(row, key).replaceAll(RegExp(r'[\t\r\n]+'), ' '),
+                )
+                .join('\t'),
+          )
+          .join('\n');
+      await Clipboard.setData(ClipboardData(text: lines));
+      if (!mounted) return;
+      final count = selectedRows.length * _selectableColumnKeys.length;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Copied $count cell(s) from ${selectedRows.length} row(s).',
+          ),
+          duration: const Duration(seconds: 1),
+        ),
+      );
+      return;
+    }
+
     final rect = _selectionRect;
     if (rect == null) return;
     final lines = <String>[];

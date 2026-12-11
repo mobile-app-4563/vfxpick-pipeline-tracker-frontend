@@ -7,6 +7,18 @@ import '../../../core/services/user_management_service.dart';
 import '../../users/model/user_model.dart';
 import '../model/user_lookups.dart';
 
+class UserImportReport {
+  final int created;
+  final int updated;
+  final List<String> errors;
+
+  const UserImportReport({
+    required this.created,
+    required this.updated,
+    required this.errors,
+  });
+}
+
 /// State for the User Management screen: the user list, its filters and the
 /// role / department lookups. Write methods return null on success or an
 /// error message to show.
@@ -138,6 +150,147 @@ class UserManagementController extends ChangeNotifier {
 
   Future<String?> setStatus(String userId, String status) =>
       _write(() => _service.setStatus(userId, status));
+
+  /// Imports users one at a time through the supported user endpoints.
+  /// Existing accounts are matched by email and updated; new accounts require
+  /// role, department and a password supplied in the import.
+  Future<UserImportReport> importUsers(
+    List<Map<String, dynamic>> rows, {
+    required String? currentUserId,
+  }) async {
+    final existingByEmail = <String, UserModel>{};
+    try {
+      final response = await _service.getUsers();
+      for (final userJson
+          in (response['users'] as List? ?? const []).whereType<Map>()) {
+        final user = UserModel.fromJson(Map<String, dynamic>.from(userJson));
+        final email = user.email.trim().toLowerCase();
+        if (email.isNotEmpty) existingByEmail[email] = user;
+      }
+    } on ApiException catch (e) {
+      return UserImportReport(
+        created: 0,
+        updated: 0,
+        errors: ['Unable to check existing users: ${e.message}'],
+      );
+    } catch (e) {
+      return UserImportReport(
+        created: 0,
+        updated: 0,
+        errors: ['Unable to check existing users: $e'],
+      );
+    }
+
+    var created = 0;
+    var updated = 0;
+    final errors = <String>[];
+    final seenEmails = <String>{};
+    const importableFields = {
+      'name',
+      'email',
+      'phone',
+      'employeeId',
+      'roleId',
+      'departmentId',
+      'level',
+      'status',
+      'password',
+    };
+
+    for (var index = 0; index < rows.length; index++) {
+      final row = rows[index];
+      final excelRow = row['sourceRow'] as int? ?? index + 1;
+      final body = <String, dynamic>{
+        for (final field in importableFields)
+          if (row.containsKey(field)) field: row[field],
+      };
+      final name = body['name']?.toString().trim() ?? '';
+      final email = body['email']?.toString().trim() ?? '';
+      final normalizedEmail = email.toLowerCase();
+      if (name.isEmpty || email.isEmpty) {
+        errors.add('Row $excelRow: Name and Email are required.');
+        continue;
+      }
+      if (!RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
+        errors.add('Row $excelRow: "$email" is not a valid email address.');
+        continue;
+      }
+      if (!seenEmails.add(normalizedEmail)) {
+        errors.add('Row $excelRow: duplicate email "$email" in the file.');
+        continue;
+      }
+
+      final existing = existingByEmail[normalizedEmail];
+      final roleId = (body['roleId'] as num?)?.toInt();
+      final effectiveRoleName = roleId != null
+          ? _lookups.roleById(roleId)?.name
+          : existing?.role;
+      if (body.containsKey('level') &&
+          effectiveRoleName != null &&
+          effectiveRoleName != AppConstants.roleArtist) {
+        body['level'] = null;
+      }
+      if (roleId != null &&
+          _lookups.roleById(roleId)?.name == AppConstants.roleAdmin &&
+          !_lookups.canAssignAdmin) {
+        errors.add('Row $excelRow: only an Admin can assign the Admin role.');
+        continue;
+      }
+      if (existing != null &&
+          existing.role == AppConstants.roleAdmin &&
+          !_lookups.canAssignAdmin) {
+        errors.add('Row $excelRow: only an Admin can edit an Admin account.');
+        continue;
+      }
+      if (existing != null &&
+          existing.userId == currentUserId &&
+          ((body.containsKey('roleId') && body['roleId'] != existing.roleId) ||
+              (body.containsKey('departmentId') &&
+                  body['departmentId'] != existing.departmentId) ||
+              (body.containsKey('status') &&
+                  body['status'] != existing.status))) {
+        errors.add(
+          'Row $excelRow: you cannot change your own role, department or status.',
+        );
+        continue;
+      }
+
+      if (existing == null) {
+        final password = body['password']?.toString() ?? '';
+        if (roleId == null ||
+            (body['departmentId'] as num?) == null ||
+            password.isEmpty) {
+          errors.add(
+            'Row $excelRow: a new account needs Role, Department and Password.',
+          );
+          continue;
+        }
+        body.putIfAbsent('status', () => 'Active');
+      }
+
+      try {
+        if (existing == null) {
+          await _service.createUser(body);
+          created++;
+        } else {
+          await _service.updateUser(existing.userId, body);
+          updated++;
+        }
+      } on ApiException catch (e) {
+        errors.add('Row $excelRow: ${e.message}');
+      } catch (e) {
+        errors.add('Row $excelRow: $e');
+      }
+    }
+
+    await fetchUsers();
+    if (_error != null) {
+      errors.add(
+        'Users were processed, but refreshing the list failed: $_error',
+      );
+    }
+    return UserImportReport(created: created, updated: updated, errors: errors);
+  }
 
   /// Creates a role and reloads lookups. The new role also becomes a column
   /// in the Access Provider matrix (callers refresh AccessProvider).
