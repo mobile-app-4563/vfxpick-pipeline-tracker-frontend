@@ -266,6 +266,14 @@ class ProjectController extends ChangeNotifier {
     }
   }
 
+  /// A shot another user just saved (live presence socket): update it in
+  /// place if it is in the loaded list.
+  void applyRemoteShot(Map<String, dynamic> shotJson) {
+    final shotId = shotJson['shotId']?.toString();
+    if (shotId == null) return;
+    _replaceShotLocally(shotId, {'shot': shotJson});
+  }
+
   Future<String?> deleteShot(String shotId) async {
     try {
       await _service.deleteShot(shotId);

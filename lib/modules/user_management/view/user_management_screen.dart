@@ -5,17 +5,13 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/providers/access_provider.dart';
 import '../../../core/utils/size_config.dart';
 import '../../../shared/widgets/custom_dropdown.dart';
 import '../../../shared/widgets/custom_text_field.dart';
 import '../../../shared/widgets/dynamic_data_table.dart';
-import '../../../shared/widgets/empty_state_widget.dart';
-import '../../../shared/widgets/glass_container.dart';
-import '../../../shared/widgets/gradient_box_border.dart';
-import '../../../shared/widgets/loading_widget.dart';
+import '../../../shared/widgets/module_ui.dart';
 import '../../auth/controller/auth_controller.dart';
 import '../../users/model/user_model.dart';
 import '../controller/user_management_controller.dart';
@@ -430,114 +426,199 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
   Widget build(BuildContext context) {
     final controller = context.watch<UserManagementController>();
     final currentUserId = context.watch<AuthController>().currentUser?.userId;
+    final lookups = controller.lookups;
+    final loadingFirst = controller.isLoading && controller.users.isEmpty;
 
-    return Padding(
-      padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 12)),
-      child: GlassContainer(
-        padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 16)),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _header(context, controller),
-            SizedBox(height: SizeConfig.scaleHeight(context, 12)),
-            _filters(context, controller),
-            SizedBox(height: SizeConfig.scaleHeight(context, 12)),
-            Expanded(child: _body(context, controller, currentUserId)),
-          ],
-        ),
+    final page = ModulePage(
+      scrollable: false,
+      header: GridPageHeader(
+        title: 'User Management',
+        icon: Icons.manage_accounts_outlined,
+        subtitle: loadingFirst
+            ? 'Loading…'
+            : 'Accounts, roles and departments  ·  '
+                  '${controller.hasFilters ? 'Filtered view' : 'All users'}',
+        stats: loadingFirst ? const [] : _headerStats(controller),
       ),
+      toolbar: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _toolbar(context, controller),
+          ActiveFilterBar(
+            filters: _activeFilters(controller, lookups),
+            onClearAll: () {
+              _searchController.clear();
+              controller.clearFilters();
+            },
+          ),
+        ],
+      ),
+      child: _body(context, controller, currentUserId),
+    );
+    // The table fills the page; on short or narrow windows (where the toolbar
+    // wraps) the page scrolls instead and the table keeps a usable height.
+    return LayoutBuilder(
+      builder: (context, constraints) =>
+          constraints.maxHeight >= 560 && constraints.maxWidth >= 700
+          ? page
+          : SingleChildScrollView(child: SizedBox(height: 760, child: page)),
     );
   }
 
-  Widget _header(BuildContext context, UserManagementController controller) {
-    final total = controller.users.length;
-    return Wrap(
-      alignment: WrapAlignment.spaceBetween,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      spacing: SizeConfig.scaleWidth(context, 12),
-      runSpacing: SizeConfig.scaleHeight(context, 10),
-      children: [
-        Row(
-          mainAxisSize: MainAxisSize.min,
+  /// Live numbers for the page header.
+  List<GridStat> _headerStats(UserManagementController controller) {
+    final users = controller.users;
+    final active = users.where((u) => u.isActive).length;
+    final disabled = users.length - active;
+    return [
+      GridStat(
+        label: controller.hasFilters
+            ? (users.length == 1 ? 'user matches' : 'users match')
+            : (users.length == 1 ? 'user' : 'users'),
+        value: '${users.length}',
+        icon: Icons.people_alt_outlined,
+      ),
+      GridStat(
+        label: 'active',
+        value: '$active',
+        color: GridPalette.accent,
+        icon: Icons.check_circle_outline,
+      ),
+      GridStat(
+        label: 'disabled',
+        value: '$disabled',
+        color: disabled > 0 ? GridPalette.danger : GridPalette.muted,
+        icon: Icons.person_off_outlined,
+        tooltip: 'Accounts that can no longer log in',
+      ),
+      GridStat(
+        label: 'roles',
+        value: '${controller.lookups.roles.length}',
+        color: GridPalette.info,
+        icon: Icons.badge_outlined,
+      ),
+      GridStat(
+        label: 'departments',
+        value: '${controller.lookups.departments.length}',
+        color: GridPalette.info,
+        icon: Icons.apartment_outlined,
+      ),
+      if (controller.error != null && controller.users.isNotEmpty)
+        const GridStat(
+          label: 'refresh failed',
+          value: '!',
+          color: GridPalette.warning,
+          icon: Icons.warning_amber_rounded,
+          highlight: true,
+        ),
+    ];
+  }
+
+  Widget _toolbar(BuildContext context, UserManagementController controller) {
+    final lookups = controller.lookups;
+    return GridToolbar(
+      groups: [
+        GridToolbarGroup(
           children: [
-            Container(
-              padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 9)),
-              decoration: BoxDecoration(
-                color: AppColors.brandGreen.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(
-                Icons.manage_accounts_outlined,
-                color: AppColors.brandGreen,
-                size: SizeConfig.iconSize(context, 22),
-              ),
+            GridButton(
+              icon: Icons.person_add_alt_1_outlined,
+              label: 'Add User',
+              kind: GridButtonKind.primary,
+              onPressed: lookups.roles.isEmpty ? null : () => _openUserForm(),
             ),
-            SizedBox(width: SizeConfig.scaleWidth(context, 10)),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'User Management',
-                  style: TextStyle(
-                    fontSize: SizeConfig.fontSize(context, 18),
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                Text(
-                  '$total user${total == 1 ? '' : 's'} · '
-                  '${controller.lookups.roles.length} roles · '
-                  '${controller.lookups.departments.length} departments',
-                  style: TextStyle(
-                    fontSize: SizeConfig.fontSize(context, 12),
-                    color: Theme.of(context).textTheme.bodySmall?.color,
-                  ),
-                ),
-              ],
+            GridButton(
+              icon: Icons.upload_file_outlined,
+              label: 'Import Excel',
+              busy: _isImportingUsers,
+              onPressed: controller.isLoading || _isImportingUsers
+                  ? null
+                  : _pickAndImportUsers,
+            ),
+          ],
+        ),
+        GridToolbarGroup(
+          children: [
+            GridButton(
+              icon: Icons.badge_outlined,
+              label: 'Add Role',
+              onPressed: controller.isLoading ? null : _addRole,
+            ),
+            GridButton(
+              icon: Icons.apartment_outlined,
+              label: 'Add Department',
+              onPressed: controller.isLoading ? null : _addDepartment,
             ),
           ],
         ),
         Wrap(
-          spacing: SizeConfig.scaleWidth(context, 8),
-          runSpacing: SizeConfig.scaleHeight(context, 8),
+          spacing: 6,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
-            OutlinedButton.icon(
-              onPressed: controller.isLoading || _isImportingUsers
-                  ? null
-                  : _pickAndImportUsers,
-              icon: _isImportingUsers
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.upload_file_outlined),
-              label: const Text('Import Excel'),
+            ToolbarSearchField(
+              controller: _searchController,
+              onChanged: _onSearchChanged,
+              hint: 'Search name, email or employee ID',
+              width: 280,
             ),
-            OutlinedButton.icon(
-              onPressed: controller.isLoading ? null : _addRole,
-              icon: const Icon(Icons.badge_outlined),
-              label: const Text('Add Role'),
-            ),
-            OutlinedButton.icon(
-              onPressed: controller.isLoading ? null : _addDepartment,
-              icon: const Icon(Icons.apartment_outlined),
-              label: const Text('Add Department'),
-            ),
-            IconButton(
-              tooltip: 'Refresh',
-              onPressed: controller.isLoading ? null : controller.load,
-              icon: const Icon(Icons.refresh_rounded),
-            ),
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.brandGreen,
-                foregroundColor: Colors.white,
+            SizedBox(
+              width: 170,
+              child: CustomDropdown<int?>(
+                compact: true,
+                labelText: 'Role',
+                prefixIcon: Icons.badge_outlined,
+                value: controller.roleFilter,
+                items: [null, ...lookups.roles.map((r) => r.roleId)],
+                itemToString: (id) => id == null
+                    ? 'All roles'
+                    : (lookups.roleById(id)?.name ?? ''),
+                onChanged: (id) =>
+                    controller.setFilters(roleId: id, clearRole: id == null),
               ),
-              onPressed: controller.lookups.roles.isEmpty
-                  ? null
-                  : () => _openUserForm(),
-              icon: const Icon(Icons.person_add_alt_1_outlined),
-              label: const Text('Add User'),
+            ),
+            SizedBox(
+              width: 190,
+              child: CustomDropdown<int?>(
+                compact: true,
+                labelText: 'Department',
+                prefixIcon: Icons.apartment_outlined,
+                value: controller.departmentFilter,
+                items: [
+                  null,
+                  ...lookups.departments.map((d) => d.departmentId),
+                ],
+                itemToString: (id) => id == null
+                    ? 'All departments'
+                    : (lookups.departmentById(id)?.name ?? ''),
+                onChanged: (id) => controller.setFilters(
+                  departmentId: id,
+                  clearDepartment: id == null,
+                ),
+              ),
+            ),
+            SizedBox(
+              width: 160,
+              child: CustomDropdown<String?>(
+                compact: true,
+                labelText: 'Status',
+                prefixIcon: Icons.toggle_on_outlined,
+                value: controller.statusFilter,
+                items: const [null, 'Active', 'Disabled'],
+                itemToString: (s) => s ?? 'All statuses',
+                onChanged: (s) =>
+                    controller.setFilters(status: s, clearStatus: s == null),
+              ),
+            ),
+          ],
+        ),
+        GridToolbarGroup(
+          children: [
+            GridButton(
+              icon: Icons.refresh_rounded,
+              label: 'Refresh',
+              busy: controller.isLoading,
+              onPressed: controller.isLoading ? null : controller.load,
             ),
           ],
         ),
@@ -545,72 +626,40 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
     );
   }
 
-  Widget _filters(BuildContext context, UserManagementController controller) {
-    final lookups = controller.lookups;
-    final fieldWidth = SizeConfig.scaleWidth(context, 200);
-    return Wrap(
-      spacing: SizeConfig.scaleWidth(context, 10),
-      runSpacing: SizeConfig.scaleHeight(context, 10),
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        SizedBox(
-          width: SizeConfig.scaleWidth(context, 280),
-          child: CustomTextField(
-            controller: _searchController,
-            labelText: 'Search name, email or employee ID',
-            prefixIcon: Icons.search,
-            onChanged: _onSearchChanged,
-          ),
+  List<ActiveFilter> _activeFilters(
+    UserManagementController controller,
+    UserLookups lookups,
+  ) {
+    return [
+      if (controller.query.isNotEmpty)
+        ActiveFilter(
+          label: 'Search',
+          value: controller.query,
+          onRemove: () {
+            _searchController.clear();
+            controller.setFilters(query: '');
+          },
         ),
-        SizedBox(
-          width: fieldWidth,
-          child: CustomDropdown<int?>(
-            labelText: 'Role',
-            value: controller.roleFilter,
-            items: [null, ...lookups.roles.map((r) => r.roleId)],
-            itemToString: (id) =>
-                id == null ? 'All roles' : (lookups.roleById(id)?.name ?? ''),
-            onChanged: (id) =>
-                controller.setFilters(roleId: id, clearRole: id == null),
-          ),
+      if (controller.roleFilter != null)
+        ActiveFilter(
+          label: 'Role',
+          value: lookups.roleById(controller.roleFilter)?.name ?? '—',
+          onRemove: () => controller.setFilters(clearRole: true),
         ),
-        SizedBox(
-          width: fieldWidth,
-          child: CustomDropdown<int?>(
-            labelText: 'Department',
-            value: controller.departmentFilter,
-            items: [null, ...lookups.departments.map((d) => d.departmentId)],
-            itemToString: (id) => id == null
-                ? 'All departments'
-                : (lookups.departmentById(id)?.name ?? ''),
-            onChanged: (id) => controller.setFilters(
-              departmentId: id,
-              clearDepartment: id == null,
-            ),
-          ),
+      if (controller.departmentFilter != null)
+        ActiveFilter(
+          label: 'Department',
+          value:
+              lookups.departmentById(controller.departmentFilter)?.name ?? '—',
+          onRemove: () => controller.setFilters(clearDepartment: true),
         ),
-        SizedBox(
-          width: SizeConfig.scaleWidth(context, 160),
-          child: CustomDropdown<String?>(
-            labelText: 'Status',
-            value: controller.statusFilter,
-            items: const [null, 'Active', 'Disabled'],
-            itemToString: (s) => s ?? 'All statuses',
-            onChanged: (s) =>
-                controller.setFilters(status: s, clearStatus: s == null),
-          ),
+      if (controller.statusFilter != null)
+        ActiveFilter(
+          label: 'Status',
+          value: controller.statusFilter!,
+          onRemove: () => controller.setFilters(clearStatus: true),
         ),
-        if (controller.hasFilters)
-          TextButton.icon(
-            onPressed: () {
-              _searchController.clear();
-              controller.clearFilters();
-            },
-            icon: const Icon(Icons.filter_alt_off_outlined),
-            label: const Text('Clear filters'),
-          ),
-      ],
-    );
+    ];
   }
 
   Widget _body(
@@ -619,20 +668,26 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
     String? currentUserId,
   ) {
     if (controller.isLoading && controller.users.isEmpty) {
-      return const LoadingWidget(message: 'Loading users...');
+      return const GridLoadingState(message: 'Loading users…');
     }
     if (controller.error != null && controller.users.isEmpty) {
-      return EmptyStateWidget(
+      return GridEmptyState(
         icon: Icons.lock_outline,
         title: 'Could not load users',
-        description: controller.error!,
+        message: controller.error!,
+        color: GridPalette.danger,
+        action: GridButton(
+          icon: Icons.refresh_rounded,
+          label: 'Retry',
+          onPressed: controller.load,
+        ),
       );
     }
     if (controller.users.isEmpty) {
-      return EmptyStateWidget(
+      return GridEmptyState(
         icon: Icons.person_search_outlined,
         title: controller.hasFilters ? 'No matching users' : 'No users yet',
-        description: controller.hasFilters
+        message: controller.hasFilters
             ? 'No user matches the current filters.'
             : 'Use Add User to create the first account.',
       );
@@ -653,76 +708,90 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
         },
     ];
 
-    return SingleChildScrollView(
-      child: DynamicDataTable(
-        rows: rows,
-        fitToWidth: true,
-        enableMobileFilterFab: false,
-        fields: [
-          DynamicTableField(
-            key: 'name',
-            label: 'Name',
-            width: 220,
-            builder: (context, value, row, _) =>
-                _nameCell(context, row['user'] as UserModel),
-          ),
-          DynamicTableField(key: 'role', label: 'Role', width: 120),
-          DynamicTableField(key: 'department', label: 'Department', width: 120),
-          DynamicTableField(key: 'level', label: 'Level', width: 80),
-          DynamicTableField(
-            key: 'employeeId',
-            label: 'Employee ID',
-            width: 110,
-          ),
-          DynamicTableField(
-            key: 'status',
-            label: 'Status',
-            width: 100,
-            builder: (context, value, row, _) =>
-                _statusChip((row['user'] as UserModel).isActive),
-          ),
-          DynamicTableField(
-            key: 'actions',
-            label: 'Actions',
-            width: 110,
-            sortable: false,
-            filterRequired: false,
-            builder: (context, value, row, _) {
-              final user = row['user'] as UserModel;
-              final isSelf = user.userId == currentUserId;
-              // Only an Admin may edit or disable another Admin.
-              final locked =
-                  user.role == AppConstants.roleAdmin && !canAssignAdmin;
-              return Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  IconButton(
-                    tooltip: locked ? 'Only an Admin can edit Admins' : 'Edit',
-                    onPressed: locked ? null : () => _openUserForm(user: user),
-                    icon: const Icon(Icons.edit_outlined, size: 20),
-                  ),
-                  IconButton(
-                    tooltip: isSelf
-                        ? 'You cannot disable your own account'
-                        : (user.isActive ? 'Disable' : 'Enable'),
-                    onPressed: (locked || isSelf)
-                        ? null
-                        : () => _toggleStatus(user),
-                    icon: Icon(
-                      user.isActive
-                          ? Icons.person_off_outlined
-                          : Icons.person_outline,
-                      size: 20,
-                      color: (locked || isSelf)
+    return SectionCard(
+      padding: const EdgeInsets.all(4),
+      expandChild: true,
+      child: SingleChildScrollView(
+        child: DynamicDataTable(
+          rows: rows,
+          fitToWidth: true,
+          enableMobileFilterFab: false,
+          fields: [
+            DynamicTableField(
+              key: 'name',
+              label: 'Name',
+              width: 220,
+              builder: (context, value, row, _) =>
+                  _nameCell(context, row['user'] as UserModel),
+            ),
+            DynamicTableField(key: 'role', label: 'Role', width: 120),
+            DynamicTableField(
+              key: 'department',
+              label: 'Department',
+              width: 120,
+            ),
+            DynamicTableField(key: 'level', label: 'Level', width: 80),
+            DynamicTableField(
+              key: 'employeeId',
+              label: 'Employee ID',
+              width: 110,
+            ),
+            DynamicTableField(
+              key: 'status',
+              label: 'Status',
+              width: 100,
+              builder: (context, value, row, _) =>
+                  _statusChip((row['user'] as UserModel).isActive),
+            ),
+            DynamicTableField(
+              key: 'actions',
+              label: 'Actions',
+              width: 110,
+              sortable: false,
+              filterRequired: false,
+              builder: (context, value, row, _) {
+                final user = row['user'] as UserModel;
+                final isSelf = user.userId == currentUserId;
+                // Only an Admin may edit or disable another Admin.
+                final locked =
+                    user.role == AppConstants.roleAdmin && !canAssignAdmin;
+                return Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: locked
+                          ? 'Only an Admin can edit Admins'
+                          : 'Edit',
+                      onPressed: locked
                           ? null
-                          : (user.isActive ? Colors.redAccent : Colors.green),
+                          : () => _openUserForm(user: user),
+                      icon: const Icon(Icons.edit_outlined, size: 20),
                     ),
-                  ),
-                ],
-              );
-            },
-          ),
-        ],
+                    IconButton(
+                      tooltip: isSelf
+                          ? 'You cannot disable your own account'
+                          : (user.isActive ? 'Disable' : 'Enable'),
+                      onPressed: (locked || isSelf)
+                          ? null
+                          : () => _toggleStatus(user),
+                      icon: Icon(
+                        user.isActive
+                            ? Icons.person_off_outlined
+                            : Icons.person_outline,
+                        size: 20,
+                        color: (locked || isSelf)
+                            ? null
+                            : (user.isActive
+                                  ? GridPalette.danger
+                                  : GridPalette.accent),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -732,13 +801,13 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
       children: [
         CircleAvatar(
           radius: 15,
-          backgroundColor: AppColors.brandGreen.withValues(alpha: 0.2),
+          backgroundColor: GridPalette.accent.withValues(alpha: 0.18),
           child: Text(
             user.avatar.isNotEmpty ? user.avatar : '?',
             style: TextStyle(
               fontSize: SizeConfig.fontSize(context, 11),
               fontWeight: FontWeight.bold,
-              color: AppColors.brandGreen,
+              color: GridPalette.accent,
             ),
           ),
         ),
@@ -751,14 +820,17 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
               Text(
                 user.name,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontWeight: FontWeight.w600),
+                style: const TextStyle(
+                  fontWeight: FontWeight.w600,
+                  color: GridPalette.text,
+                ),
               ),
               Text(
                 user.email,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: SizeConfig.fontSize(context, 11),
-                  color: Theme.of(context).textTheme.bodySmall?.color,
+                  color: GridPalette.muted,
                 ),
               ),
             ],
@@ -769,17 +841,12 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
   }
 
   Widget _statusChip(bool active) {
-    final color = active ? Colors.green : Colors.redAccent;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.15),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: color.withValues(alpha: 0.5)),
-      ),
-      child: Text(
-        active ? 'Active' : 'Disabled',
-        style: TextStyle(color: color, fontWeight: FontWeight.w600),
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: StatusBadge(
+        label: active ? 'Active' : 'Disabled',
+        color: active ? GridPalette.accent : GridPalette.danger,
+        dot: true,
       ),
     );
   }
@@ -903,11 +970,6 @@ class _UserFormDialogState extends State<_UserFormDialog> {
 
     return AlertDialog(
       title: Text(_isEdit ? 'Edit User' : 'Add User'),
-      shape: GradientBoxBorder(
-        gradient: AppColors.brandGradient,
-        width: 2,
-        borderRadius: BorderRadius.circular(SizeConfig.scaleWidth(context, 6)),
-      ),
       content: SizedBox(
         width: SizeConfig.scaleWidth(context, 440),
         child: Form(
@@ -1045,7 +1107,7 @@ class _UserFormDialogState extends State<_UserFormDialog> {
                     'You cannot change your own role, department or status.',
                     style: TextStyle(
                       fontSize: SizeConfig.fontSize(context, 12),
-                      color: Theme.of(context).textTheme.bodySmall?.color,
+                      color: GridPalette.muted,
                     ),
                   ),
                 ],
@@ -1053,7 +1115,7 @@ class _UserFormDialogState extends State<_UserFormDialog> {
                   gap,
                   Text(
                     _error!,
-                    style: const TextStyle(color: Colors.redAccent),
+                    style: const TextStyle(color: GridPalette.danger),
                   ),
                 ],
               ],

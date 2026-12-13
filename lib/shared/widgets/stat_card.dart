@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
-import '../../core/constants/app_colors.dart';
-import '../../core/utils/size_config.dart';
-import 'glass_container.dart';
 
+import '../../core/constants/app_colors.dart';
+import 'sheet_grid/grid_page_chrome.dart';
+
+/// KPI tile: tinted icon, small label, large tabular value, optional trend.
 class StatCard extends StatefulWidget {
   final String title;
   final String value;
@@ -10,6 +11,7 @@ class StatCard extends StatefulWidget {
   final Color iconColor;
   final String? trend;
   final bool isTrendPositive;
+  final VoidCallback? onTap;
 
   const StatCard({
     super.key,
@@ -19,6 +21,7 @@ class StatCard extends StatefulWidget {
     this.iconColor = AppColors.brandGreen,
     this.trend,
     this.isTrendPositive = true,
+    this.onTap,
   });
 
   @override
@@ -26,99 +29,101 @@ class StatCard extends StatefulWidget {
 }
 
 class _StatCardState extends State<StatCard> {
-  bool _isHovered = false;
+  bool _hovered = false;
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
+    final c = widget.iconColor;
     return MouseRegion(
-      onEnter: (_) => setState(() => _isHovered = true),
-      onExit: (_) => setState(() => _isHovered = false),
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
       child: AnimatedContainer(
-        duration: const Duration(milliseconds: 200),
-        transform: _isHovered
-            ? (Matrix4.identity()..translate(0, -6, 0))
-            : Matrix4.identity(),
-        child: GlassContainer(
-          padding: SizeConfig.paddingAll(context, 20),
-          child: Row(
-            children: [
-              Container(
-                padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 12)),
-                decoration: BoxDecoration(
-                  color: widget.iconColor.withOpacity(0.12),
-                  shape: BoxShape.circle,
-                  border: Border.all(
-                    color: widget.iconColor.withOpacity(0.3),
-                    width: SizeConfig.scaleWidth(context, 1.5),
+        duration: const Duration(milliseconds: 160),
+        decoration: BoxDecoration(
+          color: _hovered ? GridPalette.surfaceRaised : GridPalette.surface,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: _hovered ? c.withValues(alpha: 0.45) : GridPalette.border,
+          ),
+        ),
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: widget.onTap,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: c.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(widget.icon, color: c, size: 22),
                   ),
-                ),
-                child: Icon(
-                  widget.icon,
-                  color: widget.iconColor,
-                  size: SizeConfig.iconSize(context, 26),
-                ),
-              ),
-              SizeConfig.sizedBoxW(context, 18),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    Text(
-                      widget.title,
-                      style: TextStyle(
-                        fontSize: SizeConfig.fontSize(context, 13),
-                        fontWeight: FontWeight.w600,
-                        color: isDark
-                            ? AppColors.darkTextSecondary
-                            : AppColors.lightTextSecondary,
-                      ),
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    SizedBox(height: SizeConfig.scaleHeight(context, 6)),
-                    Text(
-                      widget.value,
-                      style: TextStyle(
-                        fontSize: SizeConfig.fontSize(context, 26),
-                        fontWeight: FontWeight.bold,
-                        color: isDark
-                            ? AppColors.darkTextPrimary
-                            : AppColors.lightTextPrimary,
-                        letterSpacing: -0.5,
-                      ),
-                    ),
-                    if (widget.trend != null) ...[
-                      SizedBox(height: SizeConfig.scaleHeight(context, 4)),
-                      Row(
-                        children: [
-                          Icon(
-                            widget.isTrendPositive
-                                ? Icons.trending_up
-                                : Icons.trending_down,
-                            size: SizeConfig.iconSize(context, 14),
-                            color: widget.isTrendPositive
-                                ? Colors.green
-                                : Colors.red,
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          widget.title,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w500,
+                            color: GridPalette.muted,
                           ),
-                          SizeConfig.sizedBoxW(context, 4),
-                          Text(
-                            widget.trend!,
-                            style: TextStyle(
-                              fontSize: SizeConfig.fontSize(context, 12),
-                              color: isDark
-                                  ? AppColors.darkTextSecondary
-                                  : AppColors.lightTextSecondary,
-                            ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          widget.value,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 22,
+                            fontWeight: FontWeight.w700,
+                            color: GridPalette.text,
+                            letterSpacing: -0.3,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                        if (widget.trend != null) ...[
+                          const SizedBox(height: 4),
+                          Row(
+                            children: [
+                              Icon(
+                                widget.isTrendPositive
+                                    ? Icons.trending_up
+                                    : Icons.trending_down,
+                                size: 14,
+                                color: widget.isTrendPositive
+                                    ? AppColors.statusCompleted
+                                    : GridPalette.danger,
+                              ),
+                              const SizedBox(width: 4),
+                              Flexible(
+                                child: Text(
+                                  widget.trend!,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: GridPalette.muted,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ],
-                      ),
-                    ],
-                  ],
-                ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
         ),
       ),

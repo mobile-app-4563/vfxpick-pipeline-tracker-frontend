@@ -1,13 +1,16 @@
 import 'package:flutter/material.dart';
-import '../../core/constants/app_colors.dart';
-import '../../core/utils/size_config.dart';
 
+import 'sheet_grid/grid_page_chrome.dart';
+
+/// Centered icon, title, description and optional action — the same look as
+/// [GridEmptyState] but without its own panel, so it can sit inside any card.
 class EmptyStateWidget extends StatelessWidget {
   final IconData icon;
   final String title;
   final String description;
   final String? actionLabel;
   final VoidCallback? onActionPressed;
+  final Color color;
 
   const EmptyStateWidget({
     super.key,
@@ -16,81 +19,65 @@ class EmptyStateWidget extends StatelessWidget {
     required this.description,
     this.actionLabel,
     this.onActionPressed,
+    this.color = GridPalette.muted,
   });
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
     return Center(
-      child: Wrap(
-        direction: Axis.vertical,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        alignment: WrapAlignment.center,
-        children: [
-          Padding(
-            padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 8)),
-            child: Container(
-              padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 20)),
-              decoration: BoxDecoration(
-                color: isDark
-                    ? Colors.white.withOpacity(0.02)
-                    : Colors.black.withOpacity(0.02),
-                shape: BoxShape.circle,
-                border: Border.all(
-                  color: isDark
-                      ? AppColors.darkCardBorder
-                      : AppColors.lightCardBorder,
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 64,
+                height: 64,
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.12),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(icon, size: 30, color: color),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: GridPalette.text,
                 ),
               ),
-              child: Icon(
-                icon,
-                size: SizeConfig.iconSize(context, 24),
-                color: isDark
-                    ? AppColors.darkTextSecondary
-                    : AppColors.lightTextSecondary,
+              const SizedBox(height: 6),
+              Text(
+                description,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 13,
+                  color: GridPalette.muted,
+                  height: 1.4,
+                ),
               ),
-            ),
-          ),
-          SizedBox(height: SizeConfig.scaleHeight(context, 5)),
-          Text(
-            title,
-            style: TextStyle(
-              fontSize: SizeConfig.fontSize(context, 14),
-              fontWeight: FontWeight.bold,
-              color: isDark
-                  ? AppColors.darkTextPrimary
-                  : AppColors.lightTextPrimary,
-            ),
-          ),
-          SizedBox(height: SizeConfig.scaleHeight(context, 8)),
-          Text(
-            description,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: SizeConfig.fontSize(context, 14),
-              color: isDark
-                  ? AppColors.darkTextSecondary
-                  : AppColors.lightTextSecondary,
-            ),
-          ),
-          if (actionLabel != null && onActionPressed != null) ...[
-            SizedBox(height: SizeConfig.scaleHeight(context, 20)),
-            ElevatedButton(
-              onPressed: onActionPressed,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.brandGreen,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(
-                    SizeConfig.scaleWidth(context, 8),
+              if (actionLabel != null && onActionPressed != null) ...[
+                const SizedBox(height: 16),
+                FilledButton(
+                  onPressed: onActionPressed,
+                  style: FilledButton.styleFrom(
+                    backgroundColor: GridPalette.accent,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
                   ),
+                  child: Text(actionLabel!),
                 ),
-              ),
-              child: Text(actionLabel!),
-            ),
-          ],
-        ],
+              ],
+            ],
+          ),
+        ),
       ),
     );
   }

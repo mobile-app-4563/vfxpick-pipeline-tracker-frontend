@@ -300,11 +300,17 @@ class ProductionService {
   /// Bulk-sync edited grid cells back to the server.
   ///
   /// [rows] is a list of `{"shotId": "...", "updates": {fieldKey: value}}`.
+  ///
+  /// [source] (edit / paste / fill / undo …) and [batchId] are recorded in
+  /// the cell change history. The response's `cellErrors` lists cells the
+  /// server refused (invalid value, or another user is editing the cell).
   Future<Map<String, dynamic>> syncProductionGrid(
-    List<Map<String, dynamic>> rows,
-  ) async {
+    List<Map<String, dynamic>> rows, {
+    String? source,
+    String? batchId,
+  }) async {
     try {
-      final body = {'rows': rows};
+      final body = {'rows': rows, 'source': ?source, 'batchId': ?batchId};
 
       final response = await _api.post(ApiConstants.productionGridSync, body);
 

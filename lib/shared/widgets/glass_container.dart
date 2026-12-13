@@ -1,11 +1,20 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
-import '../../core/theme/app_theme.dart';
-import '../../core/utils/size_config.dart';
 
+import '../../core/utils/size_config.dart';
+import 'sheet_grid/grid_page_chrome.dart';
+
+/// A surface card: raised panel colour, hairline border, rounded corners.
+///
+/// Historically this was a blurred "glass" panel with a gradient border and
+/// square corners; it now matches the panels of the Projects / Production
+/// grid pages ([GridPalette]). The constructor is unchanged, so every caller
+/// picks up the new look. A [borderRadius] of 0 (the old default) means the
+/// standard 12px radius.
 class GlassContainer extends StatelessWidget {
   final Widget child;
   final double borderRadius;
+
+  /// Kept for API compatibility; the panel is no longer blurred.
   final double blur;
   final EdgeInsetsGeometry? padding;
   final EdgeInsetsGeometry? margin;
@@ -27,7 +36,7 @@ class GlassContainer extends StatelessWidget {
     this.border,
   });
 
-  /// Creates a [GlassContainer] with responsive border radius.
+  /// Creates a [GlassContainer] with responsive size.
   factory GlassContainer.responsive({
     Key? key,
     required BuildContext context,
@@ -43,7 +52,7 @@ class GlassContainer extends StatelessWidget {
   }) {
     return GlassContainer(
       key: key,
-      borderRadius: SizeConfig.scaleWidth(context, 0),
+      borderRadius: borderRadius,
       blur: blur,
       padding: padding,
       margin: margin,
@@ -55,31 +64,34 @@ class GlassContainer extends StatelessWidget {
     );
   }
 
+  static const double defaultRadius = 12;
+
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final radius = SizeConfig.scaleWidth(context, borderRadius);
-
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(radius),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: blur, sigmaY: blur),
-        child: Container(
-          width: width,
-          height: height,
-          margin: margin,
-          alignment: alignment,
-          decoration: AppTheme.glassDecoration(
-            isDark: isDark,
-            borderRadius: radius,
-            blur: blur,
-            border: border,
+    final radius = BorderRadius.circular(
+      borderRadius > 0 ? borderRadius : defaultRadius,
+    );
+    return Container(
+      width: width,
+      height: height,
+      margin: margin,
+      alignment: alignment,
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: GridPalette.surface,
+        borderRadius: radius,
+        border: border ?? Border.all(color: GridPalette.border),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x33000000),
+            blurRadius: 18,
+            offset: Offset(0, 6),
           ),
-          child: Material(
-            type: MaterialType.transparency,
-            child: Padding(padding: padding ?? EdgeInsets.zero, child: child),
-          ),
-        ),
+        ],
+      ),
+      child: Material(
+        type: MaterialType.transparency,
+        child: Padding(padding: padding ?? EdgeInsets.zero, child: child),
       ),
     );
   }

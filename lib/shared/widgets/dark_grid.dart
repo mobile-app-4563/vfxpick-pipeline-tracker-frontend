@@ -19,18 +19,30 @@ ThemeData darkGridTheme(BuildContext context) {
       onSurface: Colors.white,
       onSurfaceVariant: Colors.white,
     ),
+    dividerTheme: const DividerThemeData(color: Color(0x14FFFFFF), space: 1),
     dataTableTheme: DataTableThemeData(
-      headingRowColor: const WidgetStatePropertyAll<Color>(Colors.transparent),
-      dataRowColor: const WidgetStatePropertyAll<Color>(Colors.transparent),
+      headingRowColor: const WidgetStatePropertyAll<Color>(_headingFill),
+      dataRowColor: WidgetStateProperty.resolveWith<Color>(
+        (s) => s.contains(WidgetState.selected)
+            ? const Color(0x1F3EBA02)
+            : s.contains(WidgetState.hovered)
+            ? const Color(0x0AFFFFFF)
+            : Colors.transparent,
+      ),
       headingRowAlignment: MainAxisAlignment.center,
       headingTextStyle: const TextStyle(
-        color: Colors.white,
+        color: Color(0xFFCBD5E1),
         fontWeight: FontWeight.w600,
+        fontSize: 12.5,
+        letterSpacing: 0.3,
       ),
-      dataTextStyle: const TextStyle(color: Colors.white),
+      dataTextStyle: const TextStyle(color: Color(0xFFF1F5F9), fontSize: 13),
+      dividerThickness: 1,
     ),
   );
 }
+
+const Color _headingFill = Color(0xFF151F33);
 
 /// Convenience wrapper around [darkGridTheme] — drop it around a grid so every
 /// header and cell renders with white text on the dark theme.
@@ -71,10 +83,6 @@ class DarkDataTable extends StatelessWidget {
   Widget build(BuildContext context) {
     return DarkGrid(
       child: DataTable(
-        headingRowColor: const WidgetStatePropertyAll<Color>(
-          Colors.transparent,
-        ),
-        dataRowColor: const WidgetStatePropertyAll<Color>(Colors.transparent),
         dataRowMinHeight: dataRowMinHeight ?? kMinInteractiveDimension,
         dataRowMaxHeight: dataRowMaxHeight ?? kMinInteractiveDimension,
         columnSpacing: columnSpacing ?? 56.0,

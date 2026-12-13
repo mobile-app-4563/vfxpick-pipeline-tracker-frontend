@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -6,7 +7,6 @@ import 'package:file_picker/file_picker.dart';
 import 'package:file_saver/file_saver.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart';
 import 'package:go_router/go_router.dart';
 import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
@@ -17,6 +17,9 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/models/shot_model.dart';
 import '../../../core/providers/access_provider.dart';
 import '../../../core/services/api_controller.dart';
+import '../../../core/services/grid_session_store.dart';
+import '../../../core/services/presence_service.dart';
+import '../../../core/services/project_service.dart';
 import '../../../core/services/team_service.dart';
 import '../../../core/utils/excel_date_utils.dart';
 import '../../../core/utils/excel_export_utils.dart';
@@ -25,11 +28,8 @@ import '../../../core/utils/show_resolver.dart';
 import '../../../core/utils/size_config.dart';
 import '../../../shared/widgets/custom_dropdown.dart';
 import '../../../shared/widgets/custom_text_field.dart';
-import '../../../shared/widgets/dynamic_data_table.dart';
-import '../../../shared/widgets/empty_state_widget.dart';
-import '../../../shared/widgets/glass_container.dart';
-import '../../../shared/widgets/grid_editable_cell.dart';
-import '../../../shared/widgets/loading_widget.dart';
+import '../../../shared/widgets/sheet_grid/grid_page_chrome.dart';
+import '../../../shared/widgets/sheet_grid/sheet_grid.dart';
 import '../../auth/controller/auth_controller.dart';
 import '../controller/projects_controller.dart';
 
@@ -55,10 +55,6 @@ const List<String> _priorityOptions = [
   'Priority 2',
   'Priority 3',
 ];
-
-/// Sentinel option in the Artist Name dropdown that clears the assignment
-/// (committed as an empty string, stored as NULL).
-const String _unassignedArtistOption = '(unassigned)';
 
 /// Column labels shown in the Paste CSV dialog (positional order). Index N of
 /// a pasted row maps to the N-th column — keep in sync with
@@ -167,11 +163,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
   bool _isArtist = false;
   bool _canCreateClientShow = false;
   bool _canCreateShot = false;
-  bool _isBulkDeleteMode = false;
-  bool _isBulkEditMode = false;
-  final Set<String> _selectedShotIds = {};
   bool _isDeleting = false;
-  bool _isBulkEditing = false;
   // Per-department delete switch from the Access Provider page. When the
   // user's department is disabled, bulk delete is hidden for them.
   bool _deleteEnabled = true;
@@ -186,21 +178,42 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
   // an Admin toggles the import switch on the Access Provider page while this
   // screen is mounted.
   VoidCallback? _importEnabledListener;
-  // Inline cell-edit state (double-click-to-edit, same as Production
-  // Management): tracks which cell is showing an editor ("shotId|fieldKey").
-  String? _editingCellKey;
   String? _roleDepartment;
 
-  // Existing artist names for the inline Artist Name dropdown. Loaded once
-  // from /teams; an empty list falls back to free-text editing.
+  // Existing artist / coordinator names for the grid's dropdowns. Loaded
+  // once from /teams; an empty artist list falls back to free text.
   final TeamService _teamService = TeamService();
   List<String> _artistNames = const [];
   List<String> _coordinatorNames = const [];
 
   // Show/hide the spreadsheet-style cell borders on the grid (toggled via the
-  // "Cell Borders" checkbox in the toolbar). On by default to match the Excel
-  // template — same behavior as the Production Management module.
+  // "Cell Borders" button in the toolbar).
   bool _showCellBorders = true;
+
+  // ── Spreadsheet grid ──
+  // Every edit (typing, paste, fill, bulk edit, replace, undo) saves straight
+  // to the backend through [_onSheetCommit].
+  late final SheetController _sheet = SheetController(
+    columns: _sheetColumns(context.read<ProjectController>()),
+    onCommit: _onSheetCommit,
+    createDraftRow: _newDraftRow,
+  );
+  GridPresenceClient? _presence;
+  StreamSubscription<PresenceRowUpdate>? _rowUpdateSub;
+  StreamSubscription<String>? _rowsChangedSub;
+  String _userId = '';
+  String? _userRole;
+  int _draftSeq = 0;
+  bool _isSavingDrafts = false;
+  // What was last pushed into [_sheet] (rows and dropdown option lists).
+  String _sheetRowsSignature = '';
+  String _sheetColumnsSignature = '';
+  List<Map<String, dynamic>> _pendingSheetRows = const [];
+  bool _sheetSyncScheduled = false;
+
+  /// Checked rows that exist on the server.
+  Set<String> get _selectedShotIds =>
+      _sheet.checkedRowIds.where((id) => !id.startsWith('draft-')).toSet();
 
   // ── Row cache to avoid rebuilding all row Maps on every setState ──
   List<Map<String, dynamic>>? _cachedRows;
@@ -208,132 +221,9 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
   int _cachedShotsRevision = -1;
 
   // ── Filtered-grid cache: filtered rows are re-computed ONLY when the shots
-  //    list or any filter changes — never on page changes / unrelated builds. ──
+  //    list or any filter (Filters dialog) changes. ──
   List<Map<String, dynamic>>? _cachedFilteredRows;
   String _filterSignature = '';
-
-  // ── Page-change feedback: brief "Parsing…" overlay while the grid switches
-  //    pages, so heavy table rebuilds are never silent. ──
-  bool _isProjectGridChanging = false;
-
-  // ── Pagination ──
-  int _projectPage = 0;
-
-  // Rows per page — one shared cap for every grid (see
-  // [AppConstants.gridRowsPerPage]). The table slices rows internally, so
-  // normal datasets fit on a single page and the pagination bar only appears
-  // when there are more rows than the page size.
-  static const int _rowsPerPage = AppConstants.gridRowsPerPage;
-
-  int _totalPages(int totalRows) =>
-      _rowsPerPage > 0 ? (totalRows / _rowsPerPage).ceil() : 1;
-
-  Widget _paginationBar(
-    BuildContext context,
-    int currentPage,
-    int totalRows,
-    ValueChanged<int> onPageChanged,
-  ) {
-    final totalPages = _totalPages(totalRows);
-    if (totalPages <= 1) return const SizedBox.shrink();
-    final start = currentPage * _rowsPerPage + 1;
-    final end = (start + _rowsPerPage - 1).clamp(0, totalRows);
-    return Padding(
-      padding: EdgeInsets.symmetric(
-        vertical: SizeConfig.scaleHeight(context, 6),
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.end,
-        children: [
-          Text(
-            '$start–$end of $totalRows',
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-          SizedBox(width: SizeConfig.scaleWidth(context, 4)),
-          IconButton(
-            icon: Icon(
-              Icons.chevron_left,
-              size: SizeConfig.iconSize(context, 20),
-            ),
-            onPressed: currentPage > 0
-                ? () => onPageChanged(currentPage - 1)
-                : null,
-            tooltip: 'Previous page',
-            visualDensity: VisualDensity.compact,
-          ),
-          IconButton(
-            icon: Icon(
-              Icons.chevron_right,
-              size: SizeConfig.iconSize(context, 20),
-            ),
-            onPressed: currentPage < totalPages - 1
-                ? () => onPageChanged(currentPage + 1)
-                : null,
-            tooltip: 'Next page',
-            visualDensity: VisualDensity.compact,
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// Flips the project grid page with a one-frame "Parsing…" overlay so the
-  /// table rebuild is visible feedback instead of a silent freeze. The heavy
-  /// work (filtering/slicing/rebuild) runs BETWEEN frames while the spinner
-  /// is on screen.
-  void _changeProjectPage(int page) {
-    if (_isProjectGridChanging || page == _projectPage) return;
-    final phase = SchedulerBinding.instance.schedulerPhase;
-    if (phase == SchedulerPhase.persistentCallbacks) {
-      // Called mid-build (DynamicDataTable internal page clamp) — defer.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        _changeProjectPage(page);
-      });
-      return;
-    }
-    setState(() => _isProjectGridChanging = true);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      setState(() => _projectPage = page);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        setState(() => _isProjectGridChanging = false);
-      });
-    });
-  }
-
-  /// Overlays a "Parsing…" spinner on a grid while its page is switching.
-  Widget _withGridParsingOverlay({
-    required bool isLoading,
-    required Widget child,
-  }) {
-    if (!isLoading) return child;
-    return Stack(
-      children: [
-        child,
-        Positioned.fill(
-          child: ColoredBox(
-            color: Colors.black.withValues(alpha: 0.18),
-            child: const Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SizedBox(
-                    width: 28,
-                    height: 28,
-                    child: CircularProgressIndicator(strokeWidth: 3),
-                  ),
-                  SizedBox(height: 10),
-                  Text('Parsing…'),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
 
   /// Signature of everything that affects the main grid's filtered rows.
   /// Page changes are deliberately NOT included — the filtered list is reused
@@ -370,14 +260,15 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
       join(_fromPaintChips),
       join(_fromMmChips),
       join(_fromCompChips),
-      _isBulkDeleteMode,
-      _isBulkEditMode,
     ].join('|');
   }
 
   @override
   void initState() {
     super.initState();
+    _userId = context.read<AuthController>().currentUser?.userId ?? '';
+    // Grid edits / new rows are worth remembering across a reload.
+    _sheet.addListener(_scheduleSessionSave);
     _loadTeamMemberNames();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _setupRoleAccess();
@@ -424,6 +315,12 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     if (importListener != null) {
       context.read<AccessProvider>().removeListener(importListener);
     }
+    _rowUpdateSub?.cancel();
+    _rowsChangedSub?.cancel();
+    _presence?.dispose();
+    _sheet.removeListener(_scheduleSessionSave);
+    if (_sessionReady && _userId.isNotEmpty) GridSessionStore.flush(_sessionKey);
+    _sheet.dispose();
     _csvPasteController.dispose();
     super.dispose();
   }
@@ -433,6 +330,20 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     final user = auth.currentUser;
 
     _isArtist = user?.role == AppConstants.roleArtist;
+    // Artists view the grid but cannot edit cells.
+    _sheet.readOnly = _isArtist;
+    _userId = user?.userId ?? '';
+    _userRole = user?.role;
+    // Live presence: cursors/locks of other users, and shots they save.
+    if (_presence == null) {
+      final presence = GridPresenceClient(grid: _gridId)..connect();
+      final projects = context.read<ProjectController>();
+      _rowUpdateSub = presence.rowUpdates.listen(
+        (u) => projects.applyRemoteShot(u.row),
+      );
+      _rowsChangedSub = presence.rowsChanged.listen(_onRemoteRowsChanged);
+      _presence = presence;
+    }
     _isBroadAccess = AppConstants.broadAccessRoles.contains(user?.role);
     _roleDepartment =
         AppConstants.pipelineDepartments.contains(user?.department)
@@ -478,200 +389,706 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     _canCreateShot = _importEnabled;
 
     final controller = context.read<ProjectController>();
-    final query = GoRouterState.of(context).uri.queryParameters;
-    final departmentParam = query['department'];
-    final clientIdParam = query['clientId'];
-    final showIdParam = query['showId'];
+    final uri = GoRouterState.of(context).uri;
+    final query = uri.queryParameters;
+    _lastRouteQuery = uri.query;
+    final session = _userId.isEmpty
+        ? null
+        : await GridSessionStore.load(_sessionKey);
+    if (!mounted) return;
     await controller.init();
+    if (!mounted) return;
 
+    // A link (e.g. from the Dashboard) decides the scope; otherwise the
+    // department / client / show the user last worked in comes back.
+    final fromLink = const ['department', 'clientId', 'showId'].any(
+      query.containsKey,
+    );
+    final savedScope = session?['scope'];
+    await _applyScope(
+      controller,
+      fromLink || savedScope is! Map
+          ? query
+          : Map<String, dynamic>.from(savedScope),
+    );
+    if (!mounted) return;
+    if (session != null) _applySession(session);
+    _sessionReady = true;
+    setState(() {});
+  }
+
+  /// Selects department / client / show from [scope] (ids or 'All'),
+  /// skipping values that no longer exist or the user may not open.
+  Future<void> _applyScope(
+    ProjectController controller,
+    Map<String, dynamic> scope,
+  ) async {
+    const all = ProjectController.allOption;
+    final dept = scope['department']?.toString();
+    final clientId = scope['clientId']?.toString();
+    final showId = scope['showId']?.toString();
     if (!_isBroadAccess && _roleDepartment != null) {
       controller.selectDepartment(_roleDepartment!);
-    } else if (departmentParam != null &&
-        controller.departments.contains(departmentParam)) {
-      controller.selectDepartment(departmentParam);
+    } else if (dept != null &&
+        (dept == all || controller.departments.contains(dept))) {
+      controller.selectDepartment(dept);
     }
-
-    if (clientIdParam != null &&
-        controller.clients.any((c) => c.clientId == clientIdParam)) {
-      await controller.selectClient(clientIdParam);
+    if (clientId != null &&
+        clientId != all &&
+        clientId != controller.selectedClientId &&
+        controller.clients.any((c) => c.clientId == clientId)) {
+      await controller.selectClient(clientId);
     }
-
-    if (showIdParam != null &&
-        controller.shows.any((s) => s.showId == showIdParam)) {
-      await controller.selectShow(showIdParam);
-    }
-
-    if (mounted) {
-      setState(() {});
+    if (showId != null &&
+        showId != all &&
+        showId != controller.selectedShowId &&
+        controller.shows.any((s) => s.showId == showId)) {
+      await controller.selectShow(showId);
     }
   }
 
-  // ─── Inline cell editing ──────────────────────────────────────────────────
-  // Double-click a cell to edit its value in place (same flow + tooltip as
-  // the Production Management grid). Each commit saves immediately via
-  // [ProjectController.updateShot] — no pending batch.
-  // ──────────────────────────────────────────────────────────────────────────
-  String _cellKey(String shotId, String fieldKey) => '$shotId|$fieldKey';
+  // ─── Session persistence (survives a page reload) ─────────────────────────
+  bool _sessionReady = false;
+  String? _lastRouteQuery;
 
-  void _startCellEdit(String shotId, String fieldKey) {
-    setState(() => _editingCellKey = _cellKey(shotId, fieldKey));
+  String get _sessionKey => 'projects.$_userId';
+
+  /// Filters-dialog text fields: key -> (read, write).
+  Map<String, (String Function(), void Function(String))> get _textFilters => {
+    'shotId': (() => _shotIdFilter, (v) => _shotIdFilter = v),
+    'startFrame': (() => _startFrameFilter, (v) => _startFrameFilter = v),
+    'endFrame': (() => _endFrameFilter, (v) => _endFrameFilter = v),
+    'totalFrames': (() => _totalFramesFilter, (v) => _totalFramesFilter = v),
+    'allocationDate': (() => _allocationDateFilter, (v) => _allocationDateFilter = v),
+    'allocationEta': (() => _allocationEtaFilter, (v) => _allocationEtaFilter = v),
+    'startingDate': (() => _startingDateFilter, (v) => _startingDateFilter = v),
+    'completeDate': (() => _completeDateFilter, (v) => _completeDateFilter = v),
+    'clientEta': (() => _clientEtaFilter, (v) => _clientEtaFilter = v),
+    'dueDate': (() => _dueDateFilter, (v) => _dueDateFilter = v),
+    'dailyWip': (() => _dailyWipFilter, (v) => _dailyWipFilter = v),
+    'mandays': (() => _mandaysFilter, (v) => _mandaysFilter = v),
+    'consumedMandays': (() => _consumedMandaysFilter, (v) => _consumedMandaysFilter = v),
+    'savedMandays': (() => _savedMandaysFilter, (v) => _savedMandaysFilter = v),
+    'approvedVersion': (() => _approvedVersionFilter, (v) => _approvedVersionFilter = v),
+    'comments': (() => _commentsFilter, (v) => _commentsFilter = v),
+  };
+
+  /// Filters-dialog chip fields: key -> (read, write).
+  Map<String, (Set<String> Function(), void Function(Set<String>))>
+  get _chipFilters => {
+    'coordinator': (() => _coordinatorChips, (v) => _coordinatorChips = v),
+    'artistName': (() => _artistNameChips, (v) => _artistNameChips = v),
+    'levelOfShot': (() => _levelOfShotChips, (v) => _levelOfShotChips = v),
+    'approvedBy': (() => _approvedByChips, (v) => _approvedByChips = v),
+    'complexity': (() => _complexityChips, (v) => _complexityChips = v),
+    'status': (() => _statusChips, (v) => _statusChips = v),
+    'priority': (() => _priorityChips, (v) => _priorityChips = v),
+    'fromRoto': (() => _fromRotoChips, (v) => _fromRotoChips = v),
+    'fromPaint': (() => _fromPaintChips, (v) => _fromPaintChips = v),
+    'fromMm': (() => _fromMmChips, (v) => _fromMmChips = v),
+    'fromComp': (() => _fromCompChips, (v) => _fromCompChips = v),
+  };
+
+  Map<String, dynamic> _sessionJson() {
+    final controller = context.read<ProjectController>();
+    return {
+      'scope': {
+        'department': controller.selectedDepartment,
+        'clientId': controller.selectedClientId,
+        'showId': controller.selectedShowId,
+      },
+      'text': {
+        for (final e in _textFilters.entries)
+          if (e.value.$1().isNotEmpty) e.key: e.value.$1(),
+      },
+      'chips': {
+        for (final e in _chipFilters.entries)
+          if (e.value.$1().isNotEmpty) e.key: e.value.$1().toList(),
+      },
+      'borders': _showCellBorders,
+      'drafts': [
+        for (final d in _sheet.drafts) {'id': d.id, 'values': d.values},
+      ],
+      'draftSeq': _draftSeq,
+    };
   }
 
-  void _cancelCellEdit() {
-    if (_editingCellKey != null) {
-      setState(() => _editingCellKey = null);
+  void _applySession(Map<String, dynamic> session) {
+    final text = session['text'] is Map ? session['text'] as Map : const {};
+    final chips = session['chips'] is Map ? session['chips'] as Map : const {};
+    for (final e in _textFilters.entries) {
+      e.value.$2((text[e.key] ?? '').toString());
     }
-  }
-
-  /// Commits an inline cell edit straight to the backend. Rows render empty
-  /// values as '-' (dates as '—') — both treated as '' for change detection.
-  Future<void> _commitCellEdit(
-    BuildContext context,
-    ProjectController controller,
-    String shotId,
-    String fieldKey,
-    String apiKey,
-    String newValue, {
-    required String currentValue,
-    String? apiValue,
-    Map<String, dynamic> additionalUpdates = const {},
-  }) async {
-    // Guard against double-commit (Enter + focus-loss can fire in the same
-    // frame): only the first commit for this cell proceeds.
-    if (_editingCellKey != _cellKey(shotId, fieldKey)) return;
-    final normalized = newValue.trim();
-    final rawCurrent = currentValue.trim();
-    final current = (rawCurrent == '-' || rawCurrent == '—') ? '' : rawCurrent;
-    setState(() => _editingCellKey = null);
-    if (normalized == current) return;
-    final error = await controller.updateShot(shotId, {
-      apiKey: (apiValue ?? normalized).trim(),
-      ...additionalUpdates,
-    });
-    if (!context.mounted) return;
-    if (error != null) {
+    for (final e in _chipFilters.entries) {
+      final v = chips[e.key];
+      e.value.$2(v is List ? v.map((x) => x.toString()).toSet() : <String>{});
+    }
+    _showCellBorders = session['borders'] != false;
+    _draftSeq = (session['draftSeq'] as num?)?.toInt() ?? _draftSeq;
+    final drafts = session['drafts'];
+    if (drafts is List && drafts.isNotEmpty) {
+      _sheet.addDraftRows([
+        for (final d in drafts)
+          if (d is Map && d['values'] is Map)
+            SheetRow(
+              id: d['id'].toString(),
+              isDraft: true,
+              values: Map<String, Object?>.from(d['values'] as Map),
+            ),
+      ]);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Failed to update $fieldKey: $error')),
+        SnackBar(
+          content: Text(
+            'Restored ${_sheet.drafts.length} unsaved new row(s) from your '
+            'last session.',
+          ),
+        ),
       );
     }
   }
 
-  /// Builds an inline-editable grid column (double-click → TextField / date
-  /// picker / options dropdown, same as Production Management). [apiKey] lets
-  /// the grid key differ from the backend JSON key (startFrame → frameIn).
-  ///
-  /// [optionsBuilder] resolves the dropdown items per row (artist list, shows
-  /// for the row's client); returning an empty list keeps free-text editing.
-  /// [apiValueBuilder] translates the picked label into the value the API
-  /// expects (show name → showId, "(unassigned)" → '').
-  DynamicTableField _editableField(
-    BuildContext context,
-    ProjectController controller,
-    String key,
-    String label,
-    double width, {
-    String apiKey = '',
-    bool numeric = false,
-    bool isDate = false,
-    List<String>? options,
-    List<String>? suggestions,
-    bool editOnTap = false,
-    List<String> Function(Map<String, dynamic> row)? optionsBuilder,
-    String? Function(String value, Map<String, dynamic> row)? apiValueBuilder,
-    Map<String, dynamic> Function(String value, Map<String, dynamic> row)?
-    additionalUpdatesBuilder,
-    void Function(String shotId, String value)? onCommitOverride,
-  }) {
-    return DynamicTableField(
+  void _scheduleSessionSave() {
+    if (!_sessionReady || _userId.isEmpty || !mounted) return;
+    GridSessionStore.save(_sessionKey, _sessionJson());
+  }
+
+  /// While the page is kept alive in the background, a link to it with new
+  /// query parameters (e.g. from the Dashboard) switches the scope.
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final uri = GoRouterState.of(context).uri;
+    if (uri.path != '/projects' || _lastRouteQuery == null) return;
+    if (uri.query == _lastRouteQuery) return;
+    _lastRouteQuery = uri.query;
+    if (uri.query.isEmpty) return;
+    final controller = context.read<ProjectController>();
+    _applyScope(controller, uri.queryParameters).then((_) {
+      if (!mounted) return;
+      setState(() {});
+      _scheduleSessionSave();
+    });
+  }
+
+  /// Filters-dialog filters and the scope as removable chips.
+  List<ActiveFilter> _activeFilterChips(ProjectController controller) {
+    const all = ProjectController.allOption;
+    String label(String key) => _sheet.column(key)?.label ?? key;
+    void update(VoidCallback change) {
+      setState(change);
+      _scheduleSessionSave();
+    }
+
+    final client = controller.clients
+        .where((c) => c.clientId == controller.selectedClientId)
+        .firstOrNull;
+    final show = controller.shows
+        .where((s) => s.showId == controller.selectedShowId)
+        .firstOrNull;
+    return [
+      if (_isBroadAccess &&
+          controller.selectedDepartment != null &&
+          controller.selectedDepartment != all)
+        ActiveFilter(
+          label: 'Department',
+          value: controller.selectedDepartment!,
+          onRemove: () {
+            controller.selectDepartment(all);
+            controller.loadShots();
+            _scheduleSessionSave();
+          },
+        ),
+      if (client != null)
+        ActiveFilter(
+          label: 'Client',
+          value: client.clientName,
+          onRemove: () => controller.selectClient(all).then((_) => _scheduleSessionSave()),
+        ),
+      if (show != null)
+        ActiveFilter(
+          label: 'Show',
+          value: show.showName,
+          onRemove: () => controller.selectShow(all).then((_) => _scheduleSessionSave()),
+        ),
+      for (final e in _chipFilters.entries)
+        if (e.value.$1().isNotEmpty)
+          ActiveFilter(
+            label: label(e.key),
+            value: e.value.$1().join(', '),
+            onRemove: () => update(() => e.value.$2(<String>{})),
+          ),
+      for (final e in _textFilters.entries)
+        if (e.value.$1().trim().isNotEmpty)
+          ActiveFilter(
+            label: label(e.key),
+            value: '“${e.value.$1()}”',
+            onRemove: () => update(() => e.value.$2('')),
+          ),
+    ];
+  }
+
+  void _clearAllFilters(ProjectController controller) {
+    const all = ProjectController.allOption;
+    setState(() {
+      for (final f in _textFilters.values) {
+        f.$2('');
+      }
+      for (final f in _chipFilters.values) {
+        f.$2(<String>{});
+      }
+    });
+    if (_isBroadAccess) controller.selectDepartment(all);
+    controller.selectClient(all).then((_) => _scheduleSessionSave());
+  }
+
+  // ─── Spreadsheet grid ─────────────────────────────────────────────────────
+  static const String _gridId = 'projects';
+
+  static String? _iso(DateTime? d) => d == null ? null : SheetValues.isoDate(d);
+
+  static String? _text(String? s) {
+    final t = s?.trim() ?? '';
+    return t.isEmpty || t == '-' || t == '—' ? null : t;
+  }
+
+  /// One shot as a grid row. Keys match the grid columns (and the field
+  /// names the backend writes to the cell change history).
+  SheetRow _shotRow(ShotModel s, int sno) => SheetRow(
+    id: s.shotId,
+    data: s,
+    values: {
+      'sno': sno,
+      'shotId': s.shotCode,
+      'priority': _text(s.priority),
+      'coordinator': _text(s.coordinator),
+      'clientName': _text(s.clientName),
+      'showName': _text(s.showName),
+      'startFrame': s.frameIn,
+      'endFrame': s.frameOut,
+      'totalFrames': s.totalFrames > 0
+          ? s.totalFrames
+          : (s.frameOut - s.frameIn + 1),
+      'artistName': _text(s.artistName),
+      'levelOfShot': _text(s.levelOfShot),
+      'allocationDate': _iso(s.allocationDate),
+      'allocationEta': _iso(s.allocationEta),
+      'startingDate': _iso(s.startingDate),
+      'completeDate': _iso(s.completeDate),
+      'clientEta': _iso(s.clientEta),
+      'dueDate': _iso(s.dueDate),
+      'dailyWip': s.dailyWip,
+      'mandays': s.mandays,
+      'consumedMandays': s.consumedMandays,
+      'savedMandays': s.savedMandays,
+      'approvedVersion': _text(s.approvedVersion),
+      'approvedBy': _text(s.approvedBy),
+      'comments': _text(s.comments),
+      'complexity': _text(s.complexity),
+      'department': _text(s.department),
+      'fromRoto': _text(s.fromRoto),
+      'fromPaint': _text(s.fromPaint),
+      'fromMm': _text(s.fromMm),
+      'fromComp': _text(s.fromComp),
+      'status': _text(s.status),
+    },
+  );
+
+  /// New rows (paste / fill past the last row) start in the filtered show
+  /// and department; saved with "Save new rows".
+  SheetRow? _newDraftRow() {
+    if (!_canCreateShot || _isArtist) return null;
+    final controller = context.read<ProjectController>();
+    String? specific(String? v) =>
+        v == null || v == ProjectController.allOption ? null : v;
+    final showId = specific(controller.selectedShowId);
+    final show = controller.shows.where((s) => s.showId == showId).firstOrNull;
+    return SheetRow(
+      id: 'draft-${++_draftSeq}',
+      isDraft: true,
+      values: {
+        'showName': show?.showName,
+        'department':
+            specific(controller.selectedDepartment) ?? _roleDepartment,
+        'status': 'Awaiting Approval',
+      },
+    );
+  }
+
+  List<String> _distinct(ProjectController controller, String? Function(ShotModel) pick) {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final s in controller.shots) {
+      final v = pick(s)?.trim() ?? '';
+      if (v.isNotEmpty && seen.add(v.toLowerCase())) out.add(v);
+    }
+    return out..sort();
+  }
+
+  List<SheetColumn> _sheetColumns(ProjectController controller) {
+    const artist = {AppConstants.roleArtist};
+    const producer = {AppConstants.roleProduction};
+    final overdue = SheetStatusStyles.overdue('status');
+    SheetColumn date(String key, String label, {bool late = false}) =>
+        SheetColumn(
+          key: key,
+          label: label,
+          type: SheetColumnType.date,
+          width: 118,
+          styler: late ? overdue : null,
+          bulkEditable: late,
+        );
+    SheetColumn integer(String key, String label) => SheetColumn(
       key: key,
       label: label,
-      width: SizeConfig.scaleWidth(context, width),
-      numeric: numeric,
-      builder: (context, value, row, rowIndex) {
-        final shot = row['shot'] as ShotModel;
-        if (_isArtist) {
-          // Artists view values but cannot edit cells (matches the disabled
-          // Status / Priority dropdowns).
-          final display = value == null || value.toString().trim().isEmpty
-              ? '-'
-              : value.toString();
-          return Padding(
-            padding: EdgeInsets.symmetric(
-              horizontal: SizeConfig.scaleWidth(context, 4),
-              vertical: SizeConfig.scaleHeight(context, 4),
-            ),
-            child: Text(
-              display,
-              textAlign: TextAlign.center,
-              // Wrap like the editable cells so long values never overlap
-              // the neighboring columns (rows grow to fit).
-              softWrap: true,
-              overflow: TextOverflow.clip,
-              style: TextStyle(fontSize: SizeConfig.fontSize(context, 12)),
-            ),
-          );
-        }
-        // Keep the current value selectable even when it is not part of the
-        // generated option list (e.g. an artist no longer in /teams).
-        final currentText = (row[key] ?? '').toString().trim();
-        final resolvedOptions = optionsBuilder != null
-            ? optionsBuilder(row)
-            : options;
-        List<String>? editorOptions;
-        if (resolvedOptions != null && resolvedOptions.isNotEmpty) {
-          final hasCurrent =
-              currentText.isEmpty ||
-              currentText == '-' ||
-              currentText == '—' ||
-              resolvedOptions.contains(currentText);
-          editorOptions = hasCurrent
-              ? resolvedOptions
-              : [currentText, ...resolvedOptions];
-        }
-        final display = value == null || value.toString().trim().isEmpty
-            ? null
-            : value;
-        return GridEditableCell(
-          fieldKey: key,
-          shotId: shot.shotId,
-          displayValue: display,
-          isEditing: _editingCellKey == _cellKey(shot.shotId, key),
-          isDirty: false,
-          numeric: numeric,
-          isDate: isDate,
-          options: editorOptions,
-          suggestions: suggestions,
-          editOnTap: editOnTap,
-          onStartEdit: () => _startCellEdit(shot.shotId, key),
-          onCommit: (newValue) {
-            if (onCommitOverride != null) {
-              if (_editingCellKey != _cellKey(shot.shotId, key)) return;
-              setState(() => _editingCellKey = null);
-              onCommitOverride(shot.shotId, newValue);
-              return;
-            }
-            final apiValue = apiValueBuilder?.call(newValue, row);
-            _commitCellEdit(
-              context,
-              controller,
-              shot.shotId,
-              key,
-              apiKey.isEmpty ? key : apiKey,
-              newValue,
-              currentValue: (row[key] ?? '').toString(),
-              apiValue: apiValue,
-              additionalUpdates:
-                  additionalUpdatesBuilder?.call(newValue, row) ?? const {},
-            );
-          },
-          onCancel: _cancelCellEdit,
+      type: SheetColumnType.integer,
+      width: 96,
+    );
+    SheetColumn decimal(String key, String label, {Set<String> hidden = const {}}) =>
+        SheetColumn(
+          key: key,
+          label: label,
+          type: SheetColumnType.decimal,
+          width: 120,
+          hiddenForRoles: hidden,
         );
-      },
-      onCellDoubleTap: (row, _) {
-        if (_isArtist) return;
-        final shot = row['shot'] as ShotModel;
-        _startCellEdit(shot.shotId, key);
-      },
+    final showNames = {for (final s in controller.shows) s.showName}.toList()..sort();
+    final clientNames =
+        {for (final c in controller.clients) c.clientName}.toList()..sort();
+    return [
+      const SheetColumn(
+        key: 'sno',
+        label: 'S.No',
+        type: SheetColumnType.integer,
+        width: 62,
+        editable: false,
+        pinnedByDefault: true,
+      ),
+      const SheetColumn(
+        key: 'shotId',
+        label: 'Shot ID',
+        width: 150,
+        required: true,
+        pinnedByDefault: true,
+      ),
+      const SheetColumn(
+        key: 'priority',
+        label: 'Priority',
+        type: SheetColumnType.select,
+        width: 110,
+        options: ['Priority 1', 'Priority 2', 'Priority 3'],
+        strictOptions: true,
+        bulkEditable: true,
+        styler: _priorityStyle,
+      ),
+      SheetColumn(
+        key: 'coordinator',
+        label: 'Coordinator',
+        type: SheetColumnType.select,
+        width: 130,
+        options: _coordinatorNames,
+        bulkEditable: true,
+      ),
+      // Changing the client moves the shot to the same-named show under it.
+      SheetColumn(
+        key: 'clientName',
+        label: 'Client',
+        type: SheetColumnType.select,
+        width: 120,
+        options: clientNames,
+        strictOptions: clientNames.isNotEmpty,
+        bulkEditable: true,
+      ),
+      SheetColumn(
+        key: 'showName',
+        label: 'Show',
+        type: SheetColumnType.select,
+        width: 140,
+        options: showNames,
+        strictOptions: showNames.isNotEmpty,
+        pinnedByDefault: true,
+      ),
+      integer('startFrame', 'Start Frame'),
+      integer('endFrame', 'End Frame'),
+      integer('totalFrames', 'Total Frames'),
+      SheetColumn(
+        key: 'artistName',
+        label: 'Artist Name',
+        type: SheetColumnType.select,
+        width: 130,
+        options: _artistNames,
+        // The backend only accepts existing artists.
+        strictOptions: _artistNames.isNotEmpty,
+        bulkEditable: true,
+      ),
+      SheetColumn(
+        key: 'levelOfShot',
+        label: 'Level of Shot',
+        type: SheetColumnType.select,
+        width: 110,
+        options: _distinct(controller, (s) => s.levelOfShot),
+        bulkEditable: true,
+      ),
+      date('allocationDate', 'Allocation Date'),
+      date('allocationEta', 'Allocation ETA', late: true),
+      date('startingDate', 'Starting Date'),
+      date('completeDate', 'Complete Date'),
+      date('clientEta', 'Client ETA', late: true),
+      date('dueDate', 'Due Date', late: true),
+      decimal('dailyWip', 'Daily WIP %'),
+      // Bidding man-days: hidden for Artists by default.
+      decimal('mandays', 'Mandays', hidden: artist),
+      decimal('consumedMandays', 'Consumed Mandays', hidden: artist),
+      decimal('savedMandays', 'Saved Mandays', hidden: artist),
+      // QC-internal approval columns: hidden for Producers by default.
+      const SheetColumn(
+        key: 'approvedVersion',
+        label: 'Approved Version',
+        width: 130,
+        hiddenForRoles: producer,
+      ),
+      SheetColumn(
+        key: 'approvedBy',
+        label: 'Approved By',
+        type: SheetColumnType.select,
+        width: 120,
+        options: _distinct(controller, (s) => s.approvedBy),
+        hiddenForRoles: producer,
+      ),
+      const SheetColumn(key: 'comments', label: 'Comments', width: 200),
+      const SheetColumn(
+        key: 'complexity',
+        label: 'Complexity',
+        type: SheetColumnType.select,
+        width: 110,
+        options: ['Low', 'Medium', 'High', 'Critical'],
+        strictOptions: true,
+        bulkEditable: true,
+      ),
+      SheetColumn(
+        key: 'department',
+        label: 'Department',
+        type: SheetColumnType.select,
+        width: 110,
+        // Multi-department shots ("ROTO,PAINT") stay free text.
+        options: controller.departments,
+        bulkEditable: true,
+      ),
+      const SheetColumn(key: 'fromRoto', label: 'From Roto', width: 120),
+      const SheetColumn(key: 'fromPaint', label: 'From Paint', width: 120),
+      const SheetColumn(key: 'fromMm', label: 'From MM', width: 110),
+      const SheetColumn(key: 'fromComp', label: 'From Comp', width: 110),
+      SheetColumn(
+        key: 'status',
+        label: 'Status',
+        type: SheetColumnType.select,
+        width: 170,
+        options: AppConstants.shotStatuses,
+        strictOptions: true,
+        styler: SheetStatusStyles.statusPill,
+        bulkEditable: true,
+      ),
+    ];
+  }
+
+  static SheetCellStyle? _priorityStyle(SheetRow row, Object? value) {
+    final color = switch ((value ?? '').toString()) {
+      'Priority 1' => AppColors.priorityHigh,
+      'Priority 2' => AppColors.priorityMedium,
+      'Priority 3' => AppColors.priorityLow,
+      _ => null,
+    };
+    return color == null ? null : SheetCellStyle(background: color, pill: true);
+  }
+
+  /// The show id for a Show name, preferring a show of the row's client.
+  String? _showIdFor(Object? name, SheetRow row, ProjectController controller) {
+    final text = (name ?? '').toString().trim();
+    if (text.isEmpty) return null;
+    final shot = row.data is ShotModel ? row.data as ShotModel : null;
+    final matches = controller.shows.where((s) => s.showName == text).toList();
+    if (matches.isEmpty) return null;
+    return (matches.where((s) => s.clientId == shot?.clientId).firstOrNull ??
+            matches.first)
+        .showId;
+  }
+
+  /// A grid cell as the `PUT /projects/shots/<id>` body expects it, or null
+  /// when it can't be mapped (unknown show).
+  Map<String, dynamic>? _apiUpdate(
+    String key,
+    Object? value,
+    SheetRow row,
+    ProjectController controller,
+  ) {
+    final text = value == null
+        ? ''
+        : (value is num ? SheetValues.formatNumber(value) : value.toString());
+    switch (key) {
+      case 'shotId':
+        return {'shotCode': text};
+      case 'startFrame':
+        return {'frameIn': text};
+      case 'endFrame':
+        return {'frameOut': text};
+      case 'showName':
+        final id = _showIdFor(text, row, controller);
+        return id == null ? null : {'showId': id};
+      case 'clientName':
+        final client = controller.clients
+            .where((c) => c.clientName.trim() == text.trim())
+            .firstOrNull;
+        return client == null ? null : {'clientId': client.clientId};
+      default:
+        return {key: text};
+    }
+  }
+
+  /// Saves every committed grid change, one request per row (a few rows in
+  /// parallel). Cells the backend refuses come back as failures and the
+  /// grid reverts them.
+  Future<SheetCommitResult> _onSheetCommit(SheetChangeBatch batch) async {
+    final controller = context.read<ProjectController>();
+    final byRow = <String, List<SheetCellChange>>{};
+    for (final c in batch.changes) {
+      if (c.rowId.startsWith('draft-')) continue; // saved by "Save new rows"
+      byRow.putIfAbsent(c.rowId, () => []).add(c);
+    }
+    final failures = <SheetCommitFailure>[];
+    final entries = byRow.entries.toList();
+    const parallel = 6;
+    for (var i = 0; i < entries.length; i += parallel) {
+      await Future.wait(
+        entries.skip(i).take(parallel).map((entry) async {
+          final row = _sheet.rowById(entry.key);
+          if (row == null) return;
+          final body = <String, dynamic>{
+            '_source': batch.source.name,
+            '_batchId': batch.id,
+          };
+          final sent = <SheetCellChange>[];
+          for (final c in entry.value) {
+            final update = _apiUpdate(c.key, c.newValue, row, controller);
+            if (update == null) {
+              failures.add(
+                SheetCommitFailure(c.rowId, c.key, 'Unknown ${c.key}: ${c.newValue}'),
+              );
+              continue;
+            }
+            body.addAll(update);
+            sent.add(c);
+          }
+          if (sent.isEmpty) return;
+          final error = await controller.updateShot(entry.key, body);
+          if (error != null) {
+            failures.addAll(
+              sent.map((c) => SheetCommitFailure(c.rowId, c.key, error)),
+            );
+          }
+        }),
+      );
+    }
+    return SheetCommitResult(failures);
+  }
+
+  /// Creates the new rows added by paste/fill. Each needs a Shot ID, a Show
+  /// and a Department.
+  Future<void> _saveDraftShots(ProjectController controller) async {
+    final drafts = _sheet.drafts;
+    if (drafts.isEmpty || _isSavingDrafts) return;
+    setState(() => _isSavingDrafts = true);
+    final service = ProjectService();
+    var created = 0;
+    final problems = <String>[];
+    final done = <String>[];
+    for (var i = 0; i < drafts.length; i++) {
+      final row = drafts[i];
+      final v = row.values;
+      if (v.entries
+          .where((e) => e.key != 'status' && e.key != 'department' && e.key != 'showName')
+          .every((e) => SheetValues.isBlank(e.value))) {
+        done.add(row.id); // nothing typed: drop it
+        continue;
+      }
+      final showId = _showIdFor(v['showName'], row, controller);
+      final code = (v['shotId'] ?? '').toString().trim();
+      final dept = (v['department'] ?? '').toString().trim();
+      if (code.isEmpty || showId == null || dept.isEmpty) {
+        problems.add('New row ${i + 1} needs a Shot ID, Show and Department');
+        continue;
+      }
+      final body = <String, dynamic>{};
+      for (final entry in v.entries) {
+        if (const {'sno', 'clientName', 'showName', 'shotId', 'department', 'artistName'}
+            .contains(entry.key)) {
+          continue;
+        }
+        if (SheetValues.isBlank(entry.value)) continue;
+        body.addAll(_apiUpdate(entry.key, entry.value, row, controller) ?? const {});
+      }
+      body.addAll({'showId': showId, 'department': dept, 'shotCode': code});
+      try {
+        await service.createShot(body);
+        created++;
+        done.add(row.id);
+      } on ApiException catch (e) {
+        problems.add('New row ${i + 1}: ${e.message}');
+      } catch (e) {
+        problems.add('New row ${i + 1}: $e');
+      }
+    }
+    if (done.isNotEmpty) _sheet.removeRows(done);
+    if (!mounted) return;
+    setState(() => _isSavingDrafts = false);
+    if (created > 0) await controller.loadShots();
+    if (!mounted) return;
+    final parts = [
+      if (created > 0) 'Created $created shot(s)',
+      ...problems.take(3),
+    ];
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(parts.isEmpty ? 'Nothing to save.' : parts.join(' · ')),
+      ),
+    );
+  }
+
+  /// Pushes the filtered rows / option lists into the grid after this frame
+  /// (the grid can't be told to rebuild while the screen is building).
+  void _scheduleSheetSync(ProjectController controller) {
+    if (_sheetSyncScheduled) return;
+    _sheetSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _sheetSyncScheduled = false;
+      if (!mounted) return;
+      final columnsSignature = [
+        controller.shows.length,
+        controller.clients.length,
+        controller.departments.length,
+        _artistNames.length,
+        _coordinatorNames.length,
+        controller.shotsRevision,
+      ].join('|');
+      if (columnsSignature != _sheetColumnsSignature) {
+        _sheetColumnsSignature = columnsSignature;
+        _sheet.setColumns(_sheetColumns(controller));
+      }
+      _sheet.setRows([
+        for (final map in _pendingSheetRows)
+          _shotRow(map['shot'] as ShotModel, (map['sno'] as int?) ?? 0),
+      ]);
+    });
+  }
+
+  void _onRemoteRowsChanged(String byName) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('$byName added or removed shots.'),
+        action: SnackBarAction(
+          label: 'Reload',
+          onPressed: () => context.read<ProjectController>().loadShots(),
+        ),
+      ),
     );
   }
 
@@ -679,433 +1096,308 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
   Widget build(BuildContext context) {
     final controller = context.watch<ProjectController>();
 
-    if (controller.isLoading && controller.clients.isEmpty) {
-      return SizedBox(
-        // color: Colors.red,
-        width: SizeConfig.screenWidth(context),
-        height: SizeConfig.screenHeight(context),
-        child: LoadingWidget(
-          message: 'Loading ${widget.moduleLabel.toLowerCase()}...',
-        ),
-      );
-    }
-
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      floatingActionButton: (_canCreateClientShow || _canCreateShot)
-          ? FloatingActionButton.extended(
-              backgroundColor: AppColors.brandGreen,
-              foregroundColor: Colors.white,
-              onPressed: () => _openCreateMenu(context, controller),
-              icon: const Icon(Icons.add),
-              label: const Text('Create'),
-            )
-          : null,
-      body: Stack(
-        children: [
-          LayoutBuilder(
-            builder: (context, constraints) {
-              return SingleChildScrollView(
-                padding: EdgeInsets.only(
-                  bottom: SizeConfig.scaleHeight(context, 90),
-                ),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+    return GridPageTheme(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: Stack(
+          children: [
+            LayoutBuilder(
+              builder: (context, constraints) {
+                // Header numbers and toolbar counts follow every grid change
+                // and the people online.
+                final content = ListenableBuilder(
+                  listenable: Listenable.merge([_sheet, ?_presence]),
+                  builder: (context, _) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      _importActions(context, controller),
-                      SizedBox(height: SizeConfig.scaleHeight(context, 20)),
-                      SizedBox(
-                        // height: math.max(
-                        //   SizeConfig.scaleHeight(context, 260),
-                        //   shotsHeight,
-                        // ),
-                        child: _shots(context, controller),
+                      const SizedBox(height: 4),
+                      GridPageHeader(
+                        title: widget.moduleLabel,
+                        icon: Icons.movie_filter_outlined,
+                        subtitle: controller.isLoading && controller.clients.isEmpty
+                            ? 'Loading…'
+                            : _scopeLabel(controller),
+                        stats: controller.clients.isEmpty
+                            ? const []
+                            : _headerStats(controller),
                       ),
+                      const SizedBox(height: 14),
+                      _importActions(context, controller),
+                      ActiveFilterBar(
+                        filters: _activeFilterChips(controller),
+                        onClearAll: () => _clearAllFilters(controller),
+                        onEdit: () => _showFilterDialog(context, controller),
+                      ),
+                      const SizedBox(height: 12),
+                      Expanded(child: _shots(context, controller)),
                     ],
                   ),
-                ),
-              );
-            },
-          ),
-          if (_isImporting)
-            Container(
-              color: Colors.black54,
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const CircularProgressIndicator(
-                      color: AppColors.brandGreen,
-                    ),
-                    SizedBox(height: SizeConfig.scaleHeight(context, 16)),
-                    Text(
-                      'Importing data...',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: SizeConfig.fontSize(context, 16),
+                );
+                // The grid fills the page; on very short windows the page
+                // scrolls and the grid keeps a usable height.
+                if (constraints.maxHeight >= 560) {
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 16),
+                    child: content,
+                  );
+                }
+                return SingleChildScrollView(
+                  child: SizedBox(height: 700, child: content),
+                );
+              },
+            ),
+            if (_isImporting)
+              Positioned.fill(
+                child: ColoredBox(
+                  color: Colors.black54,
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 22),
+                      decoration: BoxDecoration(
+                        color: GridPalette.surfaceRaised,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: GridPalette.border),
+                      ),
+                      child: const Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          CircularProgressIndicator(color: AppColors.brandGreen),
+                          SizedBox(height: 14),
+                          Text(
+                            'Importing data…',
+                            style: TextStyle(color: GridPalette.text, fontWeight: FontWeight.w600),
+                          ),
+                        ],
                       ),
                     ),
-                  ],
+                  ),
                 ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _importActions(BuildContext context, ProjectController controller) {
-    final canImport = _canCreateShot;
-
-    // Toolbar shows whenever the user has ANY data affordance in this module:
-    // import/create shots (department import switch) or delete rows
-    // (department delete switch). Export / Filters / Cell Borders ride along.
-    if (!_canCreateShot && !_deleteEnabled) {
-      return const SizedBox.shrink();
-    }
-
-    return Wrap(
-      alignment: WrapAlignment.start,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      spacing: SizeConfig.scaleWidth(context, 12),
-      runSpacing: SizeConfig.scaleHeight(context, 12),
-      children: [
-        ElevatedButton.icon(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.brandGreen,
-            foregroundColor: Colors.white,
-            fixedSize: SizeConfig.buttonFixedSize(context, 140, 40),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(
-                SizeConfig.scaleWidth(context, 2),
-              ),
-            ),
-          ),
-
-          onPressed: _isExporting
-              ? null
-              : () => _exportShotsAsExcel(controller),
-          icon: _isExporting
-              ? SizeConfig.loadingIndicator(size: 14, stroke: 2)
-              : const Icon(Icons.download_outlined),
-          label: const Text('Export Excel'),
-        ),
-        // Import File / Paste CSV only exist while the department import
-        // switch is ON — toggling it off in the Access Provider removes the
-        // importing headers for this department entirely.
-        if (_canCreateShot) ...[
-          // import-or-create enabled
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              fixedSize: SizeConfig.buttonFixedSize(context, 140, 40),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(
-                  SizeConfig.scaleWidth(context, 2),
-                ),
-              ),
-            ),
-            onPressed: _isImporting || !canImport
-                ? null
-                : () => _openPasteCsvDialog(controller),
-            icon: const Icon(Icons.content_paste_go_outlined),
-            label: const Text('Paste CSV'),
-          ),
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              fixedSize: SizeConfig.buttonFixedSize(context, 140, 40),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(
-                  SizeConfig.scaleWidth(context, 2),
-                ),
-              ),
-            ),
-            onPressed: _isImporting || !canImport
-                ? null
-                : () => _pickAndParseExcel(controller),
-            icon: _isImporting
-                ? SizeConfig.loadingIndicator(size: 14, stroke: 2)
-                : const Icon(Icons.upload_file_outlined),
-            label: const Text('Import File'),
-          ),
-        ],
-        // Delete/Cancel appear as soon as any row is checked — like the
-        // Production module (checkbox column is always visible).
-        if (_isBulkDeleteMode || _selectedShotIds.isNotEmpty) ...[
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              backgroundColor: Colors.red.shade50,
-              foregroundColor: Colors.red,
-              fixedSize: SizeConfig.buttonFixedSize(context, 130, 40),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(
-                  SizeConfig.scaleWidth(context, 2),
-                ),
-              ),
-            ),
-            onPressed:
-                (_isDeleting || _selectedShotIds.isEmpty || !_deleteEnabled)
-                ? null
-                : () => _confirmBulkDelete(context, controller),
-            icon: _isDeleting
-                ? SizeConfig.loadingIndicator(size: 14, stroke: 2)
-                : const Icon(Icons.delete_forever_outlined),
-            label: Text(
-              'Delete (${_selectedShotIds.length})',
-              style: TextStyle(
-                color: !_deleteEnabled ? Colors.grey : Colors.red,
-              ),
-            ),
-          ),
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              fixedSize: SizeConfig.buttonFixedSize(context, 120, 40),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(
-                  SizeConfig.scaleWidth(context, 2),
-                ),
-              ),
-            ),
-            onPressed: _isDeleting
-                ? null
-                : () {
-                    setState(() {
-                      _isBulkDeleteMode = false;
-                      _selectedShotIds.clear();
-                    });
-                  },
-            icon: const Icon(Icons.close),
-            label: const Text('Cancel'),
-          ),
-        ] else if (_isBulkEditMode) ...[
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              backgroundColor: AppColors.brandGreen.withValues(alpha: 0.12),
-              foregroundColor: AppColors.brandGreen,
-              fixedSize: SizeConfig.buttonFixedSize(context, 180, 40),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(
-                  SizeConfig.scaleWidth(context, 2),
-                ),
-              ),
-            ),
-            onPressed: (_isBulkEditing || _selectedShotIds.isEmpty)
-                ? null
-                : () => _confirmBulkEdit(context, controller),
-            icon: _isBulkEditing
-                ? SizeConfig.loadingIndicator(size: 14, stroke: 2)
-                : const Icon(Icons.edit_outlined),
-            label: Text('Edit (${_selectedShotIds.length})'),
-          ),
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              fixedSize: SizeConfig.buttonFixedSize(context, 120, 40),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(
-                  SizeConfig.scaleWidth(context, 2),
-                ),
-              ),
-            ),
-            onPressed: _isBulkEditing
-                ? null
-                : () {
-                    setState(() {
-                      _isBulkEditMode = false;
-                      _selectedShotIds.clear();
-                    });
-                  },
-            icon: const Icon(Icons.close),
-            label: const Text('Cancel'),
-          ),
-        ] else
-          ...[],
-        OutlinedButton.icon(
-          style: OutlinedButton.styleFrom(
-            fixedSize: SizeConfig.buttonFixedSize(context, 100, 40),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(
-                SizeConfig.scaleWidth(context, 2),
-              ),
-            ),
-          ),
-          onPressed: _isImporting || _isExporting || _isSavingImport
-              ? null
-              : () => _showFilterDialog(context, controller),
-          icon: const Icon(Icons.filter_alt_outlined),
-          label: const Text('Filters'),
-        ),
-        OutlinedButton.icon(
-          style: OutlinedButton.styleFrom(
-            fixedSize: SizeConfig.buttonFixedSize(context, 160, 40),
-            backgroundColor: _showCellBorders
-                ? AppColors.brandGreen.withValues(alpha: 0.12)
-                : null,
-            foregroundColor: _showCellBorders ? AppColors.brandGreen : null,
-            side: BorderSide(
-              color: _showCellBorders
-                  ? AppColors.brandGreen
-                  : Theme.of(context).colorScheme.outlineVariant,
-            ),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(
-                SizeConfig.scaleWidth(context, 2),
-              ),
-            ),
-          ),
-          onPressed: () => setState(() => _showCellBorders = !_showCellBorders),
-          icon: Icon(
-            _showCellBorders ? Icons.check : Icons.border_all,
-            size: SizeConfig.iconSize(context, 18),
-          ),
-          label: Text(
-            'Cell Borders',
-            style: TextStyle(
-              color: !_showCellBorders
-                  ? Theme.of(context).colorScheme.onSurface
-                  : AppColors.brandGreen,
-            ),
-          ),
-        ),
-
-        // Always visible while delete is enabled — mirrors the Production
-        // module. Toggles every visible row's checkbox (no mode needed).
-        if (_deleteEnabled && (_cachedFilteredRows?.isNotEmpty ?? false)) ...[
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              fixedSize: SizeConfig.buttonFixedSize(context, 150, 40),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(
-                  SizeConfig.scaleWidth(context, 2),
-                ),
-              ),
-            ),
-            onPressed:
-                _isDeleting || _isImporting || _isExporting || _isSavingImport
-                ? null
-                : _toggleSelectAllShots,
-            icon: const Icon(Icons.select_all),
-            label: Text(
-              _allFilteredShotsSelected ? 'Deselect All' : 'Select All',
-            ),
-          ),
-        ],
-        // Entry point into bulk-delete mode; hidden once a selection exists
-        // (the Delete/Cancel buttons take over then).
-        if (_deleteEnabled &&
-            !_isBulkDeleteMode &&
-            _selectedShotIds.isEmpty) ...[
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              foregroundColor: Colors.red,
-              fixedSize: SizeConfig.buttonFixedSize(context, 160, 40),
-              side: const BorderSide(color: Colors.red),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(
-                  SizeConfig.scaleWidth(context, 2),
-                ),
-              ),
-            ),
-            onPressed: _isImporting || _isExporting || _isSavingImport
-                ? null
-                : () {
-                    setState(() {
-                      _isBulkDeleteMode = true;
-                      _isBulkEditMode = false;
-                      _selectedShotIds.clear();
-                    });
-                  },
-            icon: const Icon(Icons.delete_sweep_outlined),
-            label: const Text('Bulk Delete'),
-          ),
-        ],
-        // if (_isAdmin)
-        //   OutlinedButton.icon(
-        //     style: OutlinedButton.styleFrom(
-        //       foregroundColor: AppColors.brandGreen,
-        //       fixedSize: SizeConfig.buttonFixedSize(context, 160, 40),
-        //       side: const BorderSide(color: AppColors.brandGreen),
-        //       shape: RoundedRectangleBorder(
-        //         borderRadius: BorderRadius.circular(
-        //           SizeConfig.scaleWidth(context, 2),
-        //         ),
-        //       ),
-        //     ),
-        //     onPressed: _isImporting || _isExporting || _isSavingImport
-        //         ? null
-        //         : () {
-        //             setState(() {
-        //               _isBulkEditMode = true;
-        //               _isBulkDeleteMode = false;
-        //               _selectedShotIds.clear();
-        //             });
-        //           },
-        //     icon: const Icon(Icons.edit_note_outlined),
-        //     label: const Text('Bulk Edit'),
-        //   ),
-      ],
-    );
-  }
-
-  void _openCreateMenu(BuildContext context, ProjectController controller) {
-    showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Create New Item'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          spacing: SizeConfig.scaleHeight(context, 8),
-          children: [
-            if (_canCreateClientShow)
-              ListTile(
-                leading: const Icon(Icons.business_outlined),
-                title: const Text('New Client'),
-                onTap: () {
-                  Navigator.pop(dialogContext);
-                  _openClientDialog(context, controller);
-                },
-              ),
-            if (_canCreateClientShow)
-              ListTile(
-                leading: const Icon(Icons.movie_outlined),
-                title: const Text('New Show'),
-                subtitle: controller.selectedClientId == null
-                    ? const Text('Select a client first')
-                    : null,
-                enabled: controller.selectedClientId != null,
-                onTap: controller.selectedClientId != null
-                    ? () {
-                        Navigator.pop(dialogContext);
-                        _openShowDialog(context, controller);
-                      }
-                    : null,
-              ),
-            if (_canCreateShot)
-              ListTile(
-                leading: const Icon(Icons.add_photo_alternate_outlined),
-                title: const Text('New Shot'),
-                subtitle:
-                    controller.selectedShowId == ProjectController.allOption
-                    ? const Text('Select a specific show first')
-                    : null,
-                enabled:
-                    controller.selectedShowId != ProjectController.allOption,
-                onTap: controller.selectedShowId != ProjectController.allOption
-                    ? () {
-                        Navigator.pop(dialogContext);
-                        _openShotDialog(context, controller);
-                      }
-                    : null,
               ),
           ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Close'),
-          ),
-        ],
       ),
+    );
+  }
+
+  /// Live numbers for the page header.
+  List<GridStat> _headerStats(ProjectController controller) {
+    final shots = controller.shots;
+    final drafts = _sheet.drafts.length;
+    final visible = _sheet.rowCount - drafts;
+    var wip = 0;
+    var hold = 0;
+    var overdue = 0;
+    var unassigned = 0;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    for (final s in shots) {
+      final status = s.status.trim().toLowerCase();
+      if (status == 'wip' || status.contains('progress')) wip++;
+      if (status.contains('hold')) hold++;
+      if ((s.artistName ?? '').trim().isEmpty) unassigned++;
+      final due = s.clientEta ?? s.dueDate;
+      if (due != null &&
+          !SheetStatusStyles.isClosed(s.status) &&
+          DateTime(due.year, due.month, due.day).isBefore(today)) {
+        overdue++;
+      }
+    }
+    final others = _presence?.others.map((u) => u.userId).toSet().length ?? 0;
+    return [
+      GridStat(
+        label: visible == shots.length ? 'shots' : 'of ${shots.length} shown',
+        value: '${visible == shots.length ? shots.length : visible}',
+        icon: Icons.movie_outlined,
+      ),
+      GridStat(
+        label: 'WIP',
+        value: '$wip',
+        color: SheetStatusStyles.blue,
+        icon: Icons.play_circle_outline,
+      ),
+      GridStat(
+        label: 'on hold',
+        value: '$hold',
+        color: SheetStatusStyles.red,
+        icon: Icons.pause_circle_outline,
+      ),
+      GridStat(
+        label: 'overdue',
+        value: '$overdue',
+        color: overdue > 0 ? GridPalette.danger : GridPalette.muted,
+        icon: Icons.schedule,
+        highlight: overdue > 0,
+        tooltip: 'Client ETA (or due date) has passed and the shot is open',
+      ),
+      GridStat(
+        label: 'unassigned',
+        value: '$unassigned',
+        color: unassigned > 0 ? GridPalette.warning : GridPalette.muted,
+        icon: Icons.person_off_outlined,
+        tooltip: 'Shots with no artist',
+      ),
+      if (drafts > 0)
+        GridStat(
+          label: 'new rows unsaved',
+          value: '$drafts',
+          color: GridPalette.warning,
+          icon: Icons.fiber_new_outlined,
+          highlight: true,
+          tooltip: 'Use “Save new rows” in the grid toolbar',
+        ),
+      if (others > 0)
+        GridStat(
+          label: others == 1 ? 'other user here' : 'other users here',
+          value: '$others',
+          color: GridPalette.info,
+          icon: Icons.people_alt_outlined,
+        ),
+    ];
+  }
+
+  String _scopeLabel(ProjectController controller) {
+    const all = ProjectController.allOption;
+    final dept = controller.selectedDepartment;
+    final client = controller.clients
+        .where((c) => c.clientId == controller.selectedClientId)
+        .firstOrNull;
+    final show = controller.shows
+        .where((s) => s.showId == controller.selectedShowId)
+        .firstOrNull;
+    return [
+      dept == null || dept == all ? 'All departments' : dept,
+      client?.clientName ?? 'All clients',
+      show?.showName ?? 'All shows',
+    ].join('  ·  ');
+  }
+
+  Widget _importActions(BuildContext context, ProjectController controller) {
+    final checked = _selectedShotIds.length;
+    final busy = _isImporting || _isExporting || _isSavingImport;
+    final filterCount = _activeFilterChips(controller).length;
+    const all = ProjectController.allOption;
+    final showPicked = controller.selectedShowId != all;
+    return GridToolbar(
+      groups: [
+        if (_canCreateClientShow || _canCreateShot)
+          GridToolbarGroup(
+            children: [
+              GridMenuButton(
+                icon: Icons.add,
+                label: 'Create',
+                entries: [
+                  if (_canCreateShot)
+                    GridMenuEntry(
+                      icon: Icons.add_photo_alternate_outlined,
+                      label: 'New shot',
+                      description: showPicked
+                          ? 'Add a shot to the selected show'
+                          : 'Pick a show in Filters first',
+                      enabled: showPicked,
+                      onSelected: () => _openShotDialog(context, controller),
+                    ),
+                  if (_canCreateClientShow) ...[
+                    GridMenuEntry(
+                      icon: Icons.business_outlined,
+                      label: 'New client',
+                      onSelected: () => _openClientDialog(context, controller),
+                    ),
+                    GridMenuEntry(
+                      icon: Icons.movie_outlined,
+                      label: 'New show',
+                      description: controller.selectedClientId == all
+                          ? 'Pick a client in Filters first'
+                          : 'Add a show to the selected client',
+                      enabled: controller.selectedClientId != all,
+                      onSelected: () => _openShowDialog(context, controller),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+          ),
+        GridToolbarGroup(
+          children: [
+            if (_canCreateShot)
+              GridMenuButton(
+                icon: Icons.upload_file_outlined,
+                label: 'Import',
+                busy: _isImporting,
+                entries: [
+                  GridMenuEntry(
+                    icon: Icons.content_paste_go_outlined,
+                    label: 'Paste CSV',
+                    description: 'Paste rows copied from a spreadsheet',
+                    onSelected: () => _openPasteCsvDialog(controller),
+                  ),
+                  GridMenuEntry(
+                    icon: Icons.upload_file_outlined,
+                    label: 'Import file',
+                    description: 'Excel or CSV (.xlsx, .xls, .csv)',
+                    onSelected: () => _pickAndParseExcel(controller),
+                  ),
+                ],
+              ),
+            GridButton(
+              icon: Icons.download_outlined,
+              label: 'Export',
+              busy: _isExporting,
+              tooltip: 'Download the shots as Excel',
+              onPressed: () => _exportShotsAsExcel(controller),
+            ),
+          ],
+        ),
+        GridToolbarGroup(
+          children: [
+            GridButton(
+              icon: Icons.filter_alt_outlined,
+              label: 'Filters',
+              kind: GridButtonKind.toggle,
+              selected: filterCount > 0,
+              badge: filterCount,
+              tooltip: 'Department, client, show and field filters',
+              onPressed: busy ? null : () => _showFilterDialog(context, controller),
+            ),
+            GridButton(
+              icon: Icons.border_all,
+              label: 'Borders',
+              kind: GridButtonKind.toggle,
+              selected: _showCellBorders,
+              onPressed: () {
+                setState(() => _showCellBorders = !_showCellBorders);
+                _scheduleSessionSave();
+              },
+            ),
+            GridButton(
+              icon: Icons.refresh,
+              label: 'Refresh',
+              busy: controller.isLoading,
+              tooltip: 'Reload shots from the server',
+              onPressed: controller.isLoading ? null : controller.loadShots,
+            ),
+          ],
+        ),
+        if (_deleteEnabled && _sheet.rowCount > 0)
+          GridToolbarGroup(
+            children: [
+              GridButton(
+                icon: _sheet.allViewRowsChecked ? Icons.deselect : Icons.select_all,
+                label: _sheet.allViewRowsChecked ? 'Deselect all' : 'Select all',
+                onPressed: _isDeleting
+                    ? null
+                    : () => _sheet.setAllChecked(!_sheet.allViewRowsChecked),
+              ),
+              if (checked > 0)
+                GridButton(
+                  icon: Icons.delete_outline,
+                  label: checked == 1 ? 'Delete shot' : 'Delete $checked shots',
+                  kind: GridButtonKind.danger,
+                  busy: _isDeleting,
+                  onPressed: () => _confirmBulkDelete(context, controller),
+                ),
+            ],
+          ),
+      ],
     );
   }
 
@@ -1217,23 +1509,28 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
       _fromMmChips = result.fromMmChips;
       _fromCompChips = result.fromCompChips;
     });
+    _scheduleSessionSave();
   }
 
   Widget _shots(BuildContext context, ProjectController controller) {
     if (controller.isLoading) {
-      return SizedBox(
-        width: SizeConfig.screenWidth(context),
-        height: SizeConfig.screenHeight(context),
-        child: const LoadingWidget(),
-      );
+      return const GridLoadingState(message: 'Loading shots…');
     }
     if (controller.selectedDepartment == null ||
         controller.selectedShowId == null ||
         controller.shots.isEmpty) {
-      return const EmptyStateWidget(
+      return GridEmptyState(
         icon: Icons.movie_outlined,
-        title: 'No shots',
-        description: 'Pick a department / show or create a new shot.',
+        title: 'No shots here yet',
+        message: controller.error != null
+            ? 'Couldn’t load shots: ${controller.error}'
+            : 'Pick another department, client or show in Filters, or '
+                  'create / import shots.',
+        action: OutlinedButton.icon(
+          onPressed: () => _showFilterDialog(context, controller),
+          icon: const Icon(Icons.filter_alt_outlined, size: 18),
+          label: const Text('Open filters'),
+        ),
       );
     }
 
@@ -1292,9 +1589,8 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
 
     final cachedRows = _cachedRows!;
 
-    // ── Filter ONCE from the row cache; the result is cached and reused
-    //    across page flips and unrelated rebuilds (page changes only re-slice
-    //    the cached filtered list — no re-parsing, no O(N) filter per build). ──
+    // ── Filters-dialog filters, computed once per shots/filter change. The
+    //    grid's own column filters apply on top of this. ──
     final signature =
         '${_buildShotFilterSignature(controller)}#rev${controller.shotsRevision}';
     if (_filterSignature != signature || _cachedFilteredRows == null) {
@@ -1355,473 +1651,46 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                 chipMatch('fromComp', _fromCompChips);
           })
           .toList(growable: false);
-
-      // Bulk-delete selection state (recomputed only when the cache rebuilds)
-      for (final row in _cachedFilteredRows!) {
-        row['select'] = _selectedShotIds.contains(
-          (row['shot'] as ShotModel).shotId,
-        );
-      }
     }
 
     final filteredRows = _cachedFilteredRows!;
+    final rowsSignature = '$signature#${filteredRows.length}';
+    if (rowsSignature != _sheetRowsSignature) {
+      _sheetRowsSignature = rowsSignature;
+      _pendingSheetRows = filteredRows;
+      _scheduleSheetSync(controller);
+    }
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        return GlassContainer(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _paginationBar(
-                context,
-                _projectPage,
-                filteredRows.length,
-                _changeProjectPage,
-              ),
-              _withGridParsingOverlay(
-                isLoading: _isProjectGridChanging,
-                child: DynamicDataTable(
-                  currentPage: _projectPage,
-                  onPageChanged: _changeProjectPage,
-                  rowsPerPage: _rowsPerPage,
-                  minColumnWidth: SizeConfig.scaleWidth(context, 40),
-                  columnSpacing: SizeConfig.scaleWidth(context, 30),
-                  dataRowMinHeight:
-                      MediaQuery.of(context).size.height * 48 / 768,
-                  dataRowMaxHeight:
-                      MediaQuery.of(context).size.height * 62 / 768,
-                  showCellBorders: _showCellBorders,
-                  // frozenColumnCount: _isBulkDeleteMode ? 6 : 5,
-                  fields: [
-                    // Single-select checkbox per row — always visible when
-                    // delete is enabled (mirrors the Production module).
-                    if (_deleteEnabled)
-                      DynamicTableField(
-                        key: 'select',
-                        label: '',
-                        width: SizeConfig.scaleWidth(context, 48),
-                        filterRequired: false,
-                        sortable: false,
-                        builder: (context, value, row, rowIndex) {
-                          final shot = row['shot'] as ShotModel;
-                          final isSelected = _selectedShotIds.contains(
-                            shot.shotId,
-                          );
-                          return Checkbox(
-                            value: isSelected,
-                            onChanged: (checked) {
-                              setState(() {
-                                if (checked == true) {
-                                  _selectedShotIds.add(shot.shotId);
-                                } else {
-                                  _selectedShotIds.remove(shot.shotId);
-                                }
-                              });
-                            },
-                          );
-                        },
-                      ),
-                    DynamicTableField(
-                      key: 'sno',
-                      label: 'S.No',
-                      width: SizeConfig.scaleWidth(context, 70),
-                      filterRequired: false,
-                      numeric: true,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'shotId',
-                      'Shot ID',
-                      140,
-                      apiKey: 'shotCode',
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'priority',
-                      'Priority',
-                      120,
-                      options: _priorityOptions,
-                      apiValueBuilder: (value, row) =>
-                          value == 'None' ? '' : value,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'coordinator',
-                      'Coordinator',
-                      110,
-                      suggestions: _coordinatorNames,
-                      editOnTap: true,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'clientName',
-                      'Client',
-                      110,
-                      apiKey: 'clientId',
-                      optionsBuilder: (row) => controller.clients
-                          .map((client) => client.clientName)
-                          .toSet()
-                          .toList(growable: false),
-                      apiValueBuilder: (value, row) {
-                        for (final client in controller.clients) {
-                          if (client.clientName == value) {
-                            return client.clientId;
-                          }
-                        }
-                        return value;
-                      },
-                      additionalUpdatesBuilder: (value, row) {
-                        final shot = row['shot'] as ShotModel;
-                        final selectedClient = controller.clients
-                            .where((client) => client.clientName == value)
-                            .firstOrNull;
-                        return selectedClient != null &&
-                                selectedClient.clientId != shot.clientId
-                            ? {'showId': ''}
-                            : const {};
-                      },
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'showName',
-                      'Show',
-                      110,
-                      apiKey: 'showId',
-                      // Only shows of the row's client are valid targets.
-                      optionsBuilder: (row) {
-                        final shot = row['shot'] as ShotModel;
-                        return controller.shows
-                            .where(
-                              (s) =>
-                                  shot.clientId == null ||
-                                  s.clientId == shot.clientId,
-                            )
-                            .map((s) => s.showName)
-                            .toSet()
-                            .toList(growable: false);
-                      },
-                      apiValueBuilder: (value, row) {
-                        final shot = row['shot'] as ShotModel;
-                        for (final show in controller.shows) {
-                          if (show.showName == value &&
-                              (shot.clientId == null ||
-                                  show.clientId == shot.clientId)) {
-                            return show.showId;
-                          }
-                        }
-                        return value;
-                      },
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'startFrame',
-                      'Start Frame',
-                      90,
-                      apiKey: 'frameIn',
-                      numeric: true,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'endFrame',
-                      'End Frame',
-                      90,
-                      apiKey: 'frameOut',
-                      numeric: true,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'totalFrames',
-                      'Total Frames',
-                      95,
-                      numeric: true,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'artistName',
-                      'Artist Name',
-                      120,
-                      // Empty list (teams unavailable) → free-text editing.
-                      options: _artistNames.isEmpty
-                          ? null
-                          : [_unassignedArtistOption, ..._artistNames],
-                      apiValueBuilder: (value, row) =>
-                          value == _unassignedArtistOption ? '' : value,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'levelOfShot',
-                      'Level of Shot',
-                      110,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'allocationDate',
-                      'Allocation Date',
-                      120,
-                      isDate: true,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'allocationEta',
-                      'Allocation ETA',
-                      120,
-                      isDate: true,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'startingDate',
-                      'Starting Date',
-                      120,
-                      isDate: true,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'completeDate',
-                      'Complete Date',
-                      120,
-                      isDate: true,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'clientEta',
-                      'Client ETA',
-                      110,
-                      isDate: true,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'dueDate',
-                      'Due Date',
-                      100,
-                      isDate: true,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'dailyWip',
-                      'Daily WIP %',
-                      100,
-                      numeric: true,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'mandays',
-                      'Mandays',
-                      90,
-                      numeric: true,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'consumedMandays',
-                      'Consumed Mandays',
-                      130,
-                      numeric: true,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'savedMandays',
-                      'Saved Mandays',
-                      115,
-                      numeric: true,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'approvedVersion',
-                      'Approved Version',
-                      130,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'approvedBy',
-                      'Approved By',
-                      120,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'comments',
-                      'Comments',
-                      180,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'complexity',
-                      'Complexity',
-                      110,
-                      options: const ['Low', 'Medium', 'High', 'Critical'],
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'department',
-                      'Department',
-                      100,
-                      // Multi-department shots ("ROTO,PAINT") edit as free text
-                      // so the comma list is preserved.
-                      optionsBuilder: (row) {
-                        final dept = (row['department'] ?? '').toString();
-                        return dept.contains(',')
-                            ? const []
-                            : controller.departments;
-                      },
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'fromRoto',
-                      'From Roto',
-                      120,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'fromPaint',
-                      'From Paint',
-                      120,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'fromMm',
-                      'From MM',
-                      110,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'fromComp',
-                      'From Comp',
-                      110,
-                    ),
-                    _editableField(
-                      context,
-                      controller,
-                      'status',
-                      'Status',
-                      180,
-                      options: AppConstants.shotStatuses,
-                      onCommitOverride: controller.updateStatus,
-                    ),
-                  ],
-                  rows: filteredRows,
-                  onFilterChanged: (fieldKey, value) {
-                    setState(() {
-                      final v = value is String ? value : value.toString();
-                      switch (fieldKey) {
-                        case 'shotId':
-                          _shotIdFilter = v;
-                          break;
-                        case 'coordinator':
-                          _coordinatorChips = v.isEmpty ? {} : {v};
-                          break;
-                        case 'startFrame':
-                          _startFrameFilter = v;
-                          break;
-                        case 'endFrame':
-                          _endFrameFilter = v;
-                          break;
-                        case 'totalFrames':
-                          _totalFramesFilter = v;
-                          break;
-                        case 'artistName':
-                          _artistNameChips = v.isEmpty ? {} : {v};
-                          break;
-                        case 'levelOfShot':
-                          _levelOfShotChips = v.isEmpty ? {} : {v};
-                          break;
-                        case 'allocationDate':
-                          _allocationDateFilter = v;
-                          break;
-                        case 'allocationEta':
-                          _allocationEtaFilter = v;
-                          break;
-                        case 'startingDate':
-                          _startingDateFilter = v;
-                          break;
-                        case 'completeDate':
-                          _completeDateFilter = v;
-                          break;
-                        case 'clientEta':
-                          _clientEtaFilter = v;
-                          break;
-                        case 'dueDate':
-                          _dueDateFilter = v;
-                          break;
-                        case 'dailyWip':
-                          _dailyWipFilter = v;
-                          break;
-                        case 'mandays':
-                          _mandaysFilter = v;
-                          break;
-                        case 'consumedMandays':
-                          _consumedMandaysFilter = v;
-                          break;
-                        case 'savedMandays':
-                          _savedMandaysFilter = v;
-                          break;
-                        case 'approvedVersion':
-                          _approvedVersionFilter = v;
-                          break;
-                        case 'approvedBy':
-                          _approvedByChips = v.isEmpty ? {} : {v};
-                          break;
-                        case 'comments':
-                          _commentsFilter = v;
-                          break;
-                        case 'complexity':
-                          _complexityChips = v.isEmpty ? {} : {v};
-                          break;
-                        case 'status':
-                          _statusChips = v.isEmpty ? {} : {v};
-                          break;
-                        case 'priority':
-                          _priorityChips = v.isEmpty ? {} : {v};
-                          break;
-                        case 'fromRoto':
-                          _fromRotoChips = v.isEmpty ? {} : {v};
-                          break;
-                        case 'fromPaint':
-                          _fromPaintChips = v.isEmpty ? {} : {v};
-                          break;
-                        case 'fromMm':
-                          _fromMmChips = v.isEmpty ? {} : {v};
-                          break;
-                        case 'fromComp':
-                          _fromCompChips = v.isEmpty ? {} : {v};
-                          break;
-                        default:
-                          break;
-                      }
-                    });
-                  },
+    return ListenableBuilder(
+        listenable: _sheet,
+        builder: (context, _) {
+          final drafts = _sheet.drafts.length;
+          return SheetGrid(
+            controller: _sheet,
+            gridId: _gridId,
+            presence: _presence,
+            layoutStorageKey: 'projects.$_userId',
+            userRole: _userRole,
+            showCellBorders: _showCellBorders,
+            rowHeight: 34,
+            rowLabel: (row) => (row.values['shotId'] ?? row.id).toString(),
+            emptyMessage: 'No shots match the filters.',
+            toolbarLeading: [
+              if (drafts > 0)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8, top: 3, bottom: 3),
+                  child: GridButton(
+                    icon: Icons.save_outlined,
+                    label: 'Save $drafts new row(s)',
+                    kind: GridButtonKind.primary,
+                    busy: _isSavingDrafts,
+                    tooltip: 'Create the rows added by paste or fill',
+                    onPressed: () => _saveDraftShots(controller),
+                  ),
                 ),
-              ),
             ],
-          ),
-        );
-      },
+          );
+        },
     );
   }
 
@@ -2515,79 +2384,6 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     return t.replaceAll(RegExp(r'[.\s]+$'), '').replaceAll(RegExp(r'\s+'), '');
   }
 
-  /// True when every currently-visible (filtered) shot is selected — drives
-  /// the Select All / Deselect All toggle label.
-  bool get _allFilteredShotsSelected {
-    final rows = _cachedFilteredRows;
-    if (rows == null || rows.isEmpty) return false;
-    return rows.every((row) {
-      final shot = row['shot'] as ShotModel;
-      return _selectedShotIds.contains(shot.shotId);
-    });
-  }
-
-  /// Selects every visible (filtered) shot; when they're all selected already
-  /// it deselects them instead.
-  void _toggleSelectAllShots() {
-    setState(() {
-      final rows = _cachedFilteredRows;
-      if (rows == null || rows.isEmpty) return;
-      final allSelected = rows.every((row) {
-        final shot = row['shot'] as ShotModel;
-        return _selectedShotIds.contains(shot.shotId);
-      });
-      for (final row in rows) {
-        final shot = row['shot'] as ShotModel;
-        if (allSelected) {
-          _selectedShotIds.remove(shot.shotId);
-        } else {
-          _selectedShotIds.add(shot.shotId);
-        }
-      }
-    });
-  }
-
-  Future<void> _confirmBulkEdit(
-    BuildContext context,
-    ProjectController controller,
-  ) async {
-    final count = _selectedShotIds.length;
-    final body = await showDialog<Map<String, dynamic>>(
-      context: context,
-      builder: (_) => _BulkEditDialog(count: count),
-    );
-    if (body == null || body.isEmpty || !mounted) return;
-
-    setState(() => _isBulkEditing = true);
-    var updated = 0;
-    String? firstError;
-    for (final shotId in _selectedShotIds.toList()) {
-      final error = await controller.updateShot(shotId, body);
-      if (error == null) {
-        updated++;
-      } else {
-        firstError ??= error;
-      }
-    }
-    if (!context.mounted) return;
-    setState(() {
-      _isBulkEditing = false;
-      if (firstError == null) {
-        _isBulkEditMode = false;
-        _selectedShotIds.clear();
-      }
-    });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          firstError == null
-              ? 'Updated $updated of $count shot(s).'
-              : 'Updated $updated of $count shot(s). Error: $firstError',
-        ),
-      ),
-    );
-  }
-
   Future<void> _confirmBulkDelete(
     BuildContext context,
     ProjectController controller,
@@ -2630,10 +2426,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
       } else {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('$count shot(s) deleted.')));
-        setState(() {
-          _isBulkDeleteMode = false;
-          _selectedShotIds.clear();
-        });
+        _sheet.clearChecked();
       }
     } finally {
       if (mounted) setState(() => _isDeleting = false);
@@ -3801,129 +3594,6 @@ class _ShowFormDialogState extends State<_ShowFormDialog> {
                   ),
                 )
               : const Text('Create'),
-        ),
-      ],
-    );
-  }
-}
-
-class _BulkEditDialog extends StatefulWidget {
-  final int count;
-  const _BulkEditDialog({required this.count});
-
-  @override
-  State<_BulkEditDialog> createState() => _BulkEditDialogState();
-}
-
-class _BulkEditDialogState extends State<_BulkEditDialog> {
-  static const String _noChange = '— No change —';
-
-  static const List<String> _levelOptions = [
-    'Easy',
-    'Medium',
-    'Hard',
-    'Key level shot',
-  ];
-  static const List<String> _complexityOptions = [
-    'Low',
-    'Medium',
-    'High',
-    'Critical',
-  ];
-
-  String _status = _noChange;
-  String _priority = _noChange;
-  String _levelOfShot = _noChange;
-  String _complexity = _noChange;
-  final TextEditingController _coordinator = TextEditingController();
-  final TextEditingController _comments = TextEditingController();
-
-  @override
-  void dispose() {
-    _coordinator.dispose();
-    _comments.dispose();
-    super.dispose();
-  }
-
-  Map<String, dynamic> _collectBody() {
-    final body = <String, dynamic>{};
-    if (_status != _noChange) body['status'] = _status;
-    if (_priority != _noChange) {
-      body['priority'] = _priority == 'None' ? '' : _priority;
-    }
-    if (_levelOfShot != _noChange) body['levelOfShot'] = _levelOfShot;
-    if (_complexity != _noChange) body['complexity'] = _complexity;
-    final coordinator = _coordinator.text.trim();
-    if (coordinator.isNotEmpty) body['coordinator'] = coordinator;
-    final comments = _comments.text.trim();
-    if (comments.isNotEmpty) body['comments'] = comments;
-    return body;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: Text('Bulk Edit (${widget.count} shot(s))'),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            CustomDropdown<String>(
-              compact: true,
-              labelText: 'Status',
-              value: _status,
-              items: [_noChange, ...AppConstants.shotStatuses],
-              itemToString: (v) => v,
-              onChanged: (v) => setState(() => _status = v ?? _noChange),
-            ),
-            CustomDropdown<String>(
-              compact: true,
-              labelText: 'Priority',
-              value: _priority,
-              items: [_noChange, ..._priorityOptions],
-              itemToString: (v) => v,
-              onChanged: (v) => setState(() => _priority = v ?? _noChange),
-            ),
-            CustomDropdown<String>(
-              compact: true,
-              labelText: 'Level of Shot',
-              value: _levelOfShot,
-              items: [_noChange, ..._levelOptions],
-              itemToString: (v) => v,
-              onChanged: (v) => setState(() => _levelOfShot = v ?? _noChange),
-            ),
-            CustomDropdown<String>(
-              compact: true,
-              labelText: 'Complexity',
-              value: _complexity,
-              items: [_noChange, ..._complexityOptions],
-              itemToString: (v) => v,
-              onChanged: (v) => setState(() => _complexity = v ?? _noChange),
-            ),
-            CustomTextField(
-              controller: _coordinator,
-              labelText: 'Coordinator (blank = unchanged)',
-            ),
-            CustomTextField(
-              controller: _comments,
-              labelText: 'Comments (blank = unchanged)',
-              maxLines: 2,
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
-        ),
-        ElevatedButton(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.brandGreen,
-            foregroundColor: Colors.white,
-          ),
-          onPressed: () => Navigator.of(context).pop(_collectBody()),
-          child: const Text('Apply'),
         ),
       ],
     );

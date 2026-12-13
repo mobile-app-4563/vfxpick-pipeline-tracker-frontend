@@ -1,11 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../../../core/constants/app_colors.dart';
 import '../../../core/providers/access_provider.dart';
 import '../../../core/utils/size_config.dart';
-import '../../../shared/widgets/empty_state_widget.dart';
-import '../../../shared/widgets/glass_container.dart';
+import '../../../shared/widgets/module_ui.dart';
 import '../../../shared/widgets/sortable_header.dart';
 import '../../../shared/widgets/dark_grid.dart';
 import '../../auth/controller/auth_controller.dart';
@@ -32,87 +30,155 @@ class _AuditLogsScreenState extends State<AuditLogsScreen> {
     final access = context.watch<AccessProvider>();
 
     if (!access.isAdminRole(role)) {
-      return const Center(
-        child: EmptyStateWidget(
+      return const ModulePage(
+        scrollable: false,
+        header: GridPageHeader(
+          title: 'Audit Logs',
+          icon: Icons.security_outlined,
+          subtitle: 'Activity across all modules',
+        ),
+        child: GridEmptyState(
           icon: Icons.lock_outline,
           title: 'Access denied',
-          description: 'Only Admin can view audit logs.',
+          message: 'Only Admin can view audit logs.',
+          color: GridPalette.danger,
         ),
       );
     }
 
-    return Padding(
-      padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 12)),
-      child: GlassContainer(
-        padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 16)),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _auditHeader(context, access),
-            SizedBox(height: SizeConfig.scaleHeight(context, 12)),
-            Expanded(
-              child: access.isAuditLoading && !access.auditLoaded
-                  ? const Center(child: CircularProgressIndicator())
-                  : access.auditErrorMessage != null && !access.auditLoaded
-                  ? EmptyStateWidget(
-                      icon: Icons.error_outline,
-                      title: 'Unable to load audit logs',
-                      description: access.auditErrorMessage!,
-                    )
-                  : _AuditLogTable(logs: access.auditLogs),
-            ),
-          ],
+    final logs = access.auditLogs;
+    final Widget body;
+    if (access.isAuditLoading && !access.auditLoaded) {
+      body = const GridLoadingState(message: 'Loading audit logs…');
+    } else if (access.auditErrorMessage != null && !access.auditLoaded) {
+      body = GridEmptyState(
+        icon: Icons.error_outline,
+        title: 'Unable to load audit logs',
+        message: access.auditErrorMessage!,
+        color: GridPalette.danger,
+        action: GridButton(
+          icon: Icons.refresh,
+          label: 'Retry',
+          kind: GridButtonKind.primary,
+          onPressed: () => access.loadAuditLogs(),
         ),
-      ),
-    );
-  }
+      );
+    } else if (logs.isEmpty) {
+      body = const GridEmptyState(
+        icon: Icons.history,
+        title: 'No activity yet',
+        message: 'Changes made across modules will be recorded here.',
+      );
+    } else {
+      body = SectionCard(
+        title: 'Activity',
+        subtitle: '${logs.length} log entries',
+        icon: Icons.list_alt_outlined,
+        expandChild: true,
+        padding: const EdgeInsets.all(12),
+        child: _AuditLogTable(logs: logs),
+      );
+    }
 
-  Widget _auditHeader(BuildContext context, AccessProvider access) {
-    return Row(
-      children: [
-        Container(
-          padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 9)),
-          decoration: BoxDecoration(
-            color: AppColors.brandGreen.withValues(alpha: 0.14),
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Icon(
-            Icons.security_outlined,
-            color: AppColors.brandGreen,
-            size: SizeConfig.iconSize(context, 22),
-          ),
-        ),
-        SizedBox(width: SizeConfig.scaleWidth(context, 10)),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+    return ModulePage(
+      scrollable: false,
+      header: GridPageHeader(
+        title: 'Audit Logs',
+        icon: Icons.security_outlined,
+        subtitle: access.isAuditLoading && !access.auditLoaded
+            ? 'Loading…'
+            : '${logs.length} activity logs across all modules',
+        stats: logs.isEmpty ? const [] : _headerStats(logs),
+      ),
+      toolbar: GridToolbar(
+        groups: [
+          GridToolbarGroup(
             children: [
-              Text(
-                'Audit Logs',
-                style: TextStyle(
-                  fontSize: SizeConfig.fontSize(context, 18),
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              Text(
-                '${access.auditLogs.length} activity logs across all modules',
-                style: TextStyle(
-                  fontSize: SizeConfig.fontSize(context, 12),
-                  color: Theme.of(context).textTheme.bodySmall?.color,
-                ),
+              GridButton(
+                icon: Icons.refresh,
+                label: 'Refresh',
+                tooltip: 'Refresh audit logs',
+                busy: access.isAuditLoading,
+                onPressed: access.isAuditLoading
+                    ? null
+                    : () => access.loadAuditLogs(),
               ),
             ],
           ),
-        ),
-        IconButton(
-          tooltip: 'Refresh audit logs',
-          onPressed: access.isAuditLoading
-              ? null
-              : () => access.loadAuditLogs(),
-          icon: const Icon(Icons.refresh),
-        ),
-      ],
+        ],
+      ),
+      child: body,
     );
+  }
+
+  /// Live numbers for the page header.
+  List<GridStat> _headerStats(List<Map<String, dynamic>> logs) {
+    final modules = <String>{};
+    final users = <String>{};
+    final now = DateTime.now();
+    var today = 0;
+    var enabled = 0;
+    var disabled = 0;
+    for (final row in logs) {
+      modules.add((row['module'] ?? 'Access Provider').toString());
+      final user = (row['changedByUsername'] ?? row['changedByUserId'] ?? '')
+          .toString();
+      if (user.isNotEmpty) users.add(user);
+      final at = DateTime.tryParse((row['changedAt'] ?? '').toString())
+          ?.toLocal();
+      if (at != null &&
+          at.year == now.year &&
+          at.month == now.month &&
+          at.day == now.day) {
+        today++;
+      }
+      if (row['oldAllowed'] is bool) {
+        if (row['newAllowed'] == true) {
+          enabled++;
+        } else {
+          disabled++;
+        }
+      }
+    }
+    return [
+      GridStat(
+        label: 'entries',
+        value: '${logs.length}',
+        icon: Icons.receipt_long_outlined,
+      ),
+      GridStat(
+        label: 'today',
+        value: '$today',
+        icon: Icons.today_outlined,
+        color: today > 0 ? GridPalette.info : GridPalette.muted,
+        highlight: today > 0,
+      ),
+      GridStat(
+        label: modules.length == 1 ? 'module' : 'modules',
+        value: '${modules.length}',
+        icon: Icons.apps_outlined,
+      ),
+      GridStat(
+        label: users.length == 1 ? 'user' : 'users',
+        value: '${users.length}',
+        icon: Icons.people_alt_outlined,
+        color: GridPalette.info,
+      ),
+      GridStat(
+        label: 'enabled',
+        value: '$enabled',
+        icon: Icons.toggle_on_outlined,
+        color: GridPalette.accent,
+        tooltip: 'Permission changes that enabled access',
+      ),
+      GridStat(
+        label: 'disabled',
+        value: '$disabled',
+        icon: Icons.toggle_off_outlined,
+        color: disabled > 0 ? GridPalette.warning : GridPalette.muted,
+        tooltip: 'Permission changes that disabled access',
+      ),
+    ];
   }
 }
 
@@ -182,9 +248,10 @@ class _AuditLogTableState extends State<_AuditLogTable> {
   Widget build(BuildContext context) {
     final sortedLogs = _sortedLogs;
     return Container(
+      clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
-        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: GridPalette.border),
+        borderRadius: BorderRadius.circular(8),
       ),
       child: Scrollbar(
         thumbVisibility: true,
@@ -201,7 +268,7 @@ class _AuditLogTableState extends State<_AuditLogTable> {
                 border: TableBorder(
                   borderRadius: BorderRadius.all(Radius.circular(0)),
                   horizontalInside: BorderSide(
-                    color: Theme.of(context).dividerColor,
+                    color: GridPalette.border,
                     width: 1,
                   ),
                 ),
@@ -306,11 +373,15 @@ class _AuditLogTableState extends State<_AuditLogTable> {
                           DataCell(Text((row['role'] ?? '-').toString())),
                           DataCell(Text(username)),
                           DataCell(
-                            Text(
-                              hasPermissionChange
-                                  ? (enabled ? 'Enabled' : 'Disabled')
-                                  : '-',
-                            ),
+                            hasPermissionChange
+                                ? StatusBadge(
+                                    label: enabled ? 'Enabled' : 'Disabled',
+                                    color: enabled
+                                        ? GridPalette.accent
+                                        : GridPalette.danger,
+                                    dot: true,
+                                  )
+                                : const Text('-'),
                           ),
                           DataCell(Text(details)),
                           DataCell(

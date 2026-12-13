@@ -3,7 +3,7 @@ class ApiConstants {
       'https://594h60j1-3000.inc1.devtunnels.ms/api';
   static const String baseUrlServer = 'http://192.168.1.15:3000/api';
   static const String baseUrlLocalhost = 'http://localhost:3000/api';
-  static const String baseUrl = baseUrlServer;
+  static const String baseUrl = baseUrlPersonalLaptop;
   static const String login = '/auth/login';
   static const String logout = '/auth/logout';
   static const String authMe = '/auth/me';
@@ -88,4 +88,7 @@ class ApiConstants {
   static const String productionGridBulkUpsert = '/production/grid/bulk-upsert';
   static const String productionGridBulkDelete = '/production/grid/bulk-delete';
   static String productionGridRow(String gridId) => '/production/grid/$gridId';
+  // Spreadsheet-grid collaboration (cell history + live presence socket).
+  static const String collabHistory = '/collab/history';
+  static const String collabPresenceSocket = '/collab/presence';
 }

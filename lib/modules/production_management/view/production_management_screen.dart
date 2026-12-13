@@ -5,9 +5,7 @@ import 'package:excel/excel.dart' hide Border;
 import 'package:file_picker/file_picker.dart';
 import 'package:file_saver/file_saver.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 
@@ -16,6 +14,8 @@ import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/providers/access_provider.dart';
 import '../../../core/services/api_controller.dart';
+import '../../../core/services/grid_session_store.dart';
+import '../../../core/services/presence_service.dart';
 import '../../../core/services/production_service.dart';
 import '../../../core/services/team_service.dart';
 import '../../../core/utils/excel_date_utils.dart';
@@ -24,13 +24,10 @@ import '../../../core/utils/grid_filter_utils.dart';
 import '../../../core/utils/size_config.dart';
 import '../../../shared/widgets/custom_dropdown.dart';
 import '../../../shared/widgets/custom_text_field.dart';
-import '../../../shared/widgets/dynamic_data_table.dart';
-import '../../../shared/widgets/empty_state_widget.dart';
 import '../../../shared/widgets/glass_container.dart';
-import '../../../shared/widgets/grid_editable_cell.dart';
-import '../../../shared/widgets/loading_widget.dart';
+import '../../../shared/widgets/sheet_grid/grid_page_chrome.dart';
+import '../../../shared/widgets/sheet_grid/sheet_grid.dart';
 import '../../auth/controller/auth_controller.dart';
-import '../utils/grid_column_sizing.dart';
 import '../utils/grid_department_mapper.dart';
 
 /// Status values accepted by the backend `shots.status` ENUM (also used for
@@ -138,10 +135,11 @@ const List<String> _reviewNotesFilterOptions = [
 /// filter dialog (mirrors the Projects module's Data Source section).
 const String _allDepartmentOption = 'All';
 
-/// Grid columns in on-screen order that take part in Excel-style keyboard
-/// selection (arrow keys / Shift+arrow / Ctrl+C / Ctrl+V). The checkbox and
-/// Actions columns are deliberately left out.
-const List<String> _selectableColumnKeys = [
+/// Grid id shared with the backend (presence socket + change history).
+const String _gridId = 'production';
+
+/// The 20 template columns, in on-screen order.
+const List<String> _gridKeys = [
   'sNo',
   'coordinator',
   'month',
@@ -164,27 +162,6 @@ const List<String> _selectableColumnKeys = [
   'flMandays',
 ];
 
-/// Columns a paste may write to — the same set the backend's `/grid/sync`
-/// accepts (`GRID_FIELDS`). S No, Client, Show and Shot ID are read-only.
-const Set<String> _pasteableColumnKeys = {
-  'coordinator',
-  'month',
-  'shotsReceivedDate',
-  'clientForRef',
-  'wipEta',
-  'eta',
-  'frames',
-  'tasks',
-  'reviewNotes',
-  'status',
-  'deliveredOn',
-  'workStation',
-  'shotMandays',
-  'approvedClientMd',
-  'flEta',
-  'flMandays',
-};
-
 const Set<String> _dateColumnKeys = {
   'shotsReceivedDate',
   'wipEta',
@@ -193,16 +170,13 @@ const Set<String> _dateColumnKeys = {
   'flEta',
 };
 
-const Set<String> _numericColumnKeys = {
-  'frames',
+const Set<String> _decimalColumnKeys = {
   'shotMandays',
   'approvedClientMd',
   'flMandays',
 };
 
-/// A grid cell address: [row] is the on-screen row index (after any header
-/// sort), [col] an index into [_selectableColumnKeys].
-typedef _CellPos = ({int row, int col});
+const Set<String> _integerColumnKeys = {'sNo', 'frames'};
 
 /// Production Management screen.
 ///
@@ -222,43 +196,39 @@ class _ProductionManagementScreenState
     extends State<ProductionManagementScreen> {
   final ProductionService _productionService = ProductionService();
 
-  // ─── Grid data & infinite scroll ──────────────────────────────────────────
-  // [_rows] holds only the rows fetched so far, already filtered by the
-  // backend. The first [_pageSize] rows load up front; scrolling near the
-  // bottom fetches the next [_pageSize] (see [_loadMore]).
+  // ─── Grid data ────────────────────────────────────────────────────────────
+  // The whole (server-filtered) grid is loaded in one request. The
+  // spreadsheet grid only builds the rows on screen, so its column filters,
+  // sorting, Find and the Sum/Average status bar cover every row instead of
+  // the first scrolled page.
   List<Map<String, dynamic>> _rows = [];
   bool _isLoading = true;
   String? _loadError;
   bool _isSyncing = false;
   bool _isExporting = false;
-
-  static const int _pageSize = AppConstants.gridScrollPageSize;
-
-  // Rows matching the active filters on the server (not just those loaded).
-  int _totalRows = 0;
-  bool _hasMore = false;
-  bool _isLoadingMore = false;
-  String? _loadMoreError;
-  // Bumped on every fresh load so a slow response for an older filter set
-  // can never overwrite (or append to) the rows of a newer one.
+  // Bumped on every load so a slow response for an older filter set can
+  // never overwrite the rows of a newer one.
   int _loadGeneration = 0;
   // Filter edits can arrive in bursts (the mobile filter sheet reports every
   // column one by one); they're coalesced into a single backend request.
   Timer? _filterDebounce;
-  // How close (px) to the bottom the page must scroll before fetching more.
-  static const double _loadMoreThreshold = 300;
-  final ScrollController _scrollController = ScrollController();
 
-  // ─── Excel-style cell selection ───────────────────────────────────────────
-  // [_selectionAnchor] is where the selection started (click / first arrow);
-  // [_selectionFocus] is the active cell that arrows move. Shift+arrow moves
-  // only the focus, so the selection is the rectangle between the two.
-  final FocusNode _gridFocusNode = FocusNode(debugLabel: 'productionGrid');
-  _CellPos? _selectionAnchor;
-  _CellPos? _selectionFocus;
-  // On-screen row index -> row, recorded as cells build. The table can sort
-  // by header locally, so on-screen order is not necessarily [_rows] order.
-  final Map<int, Map<String, dynamic>> _rowsByDisplayIndex = {};
+  // ─── Spreadsheet grid ─────────────────────────────────────────────────────
+  late final SheetController _sheet = SheetController(
+    columns: _sheetColumns(),
+    onCommit: _onSheetCommit,
+    createDraftRow: _newDraftRow,
+  );
+  // Live presence: other users' cursors, cell locks, rows they save.
+  GridPresenceClient? _presence;
+  StreamSubscription<PresenceRowUpdate>? _rowUpdateSub;
+  StreamSubscription<String>? _rowsChangedSub;
+  int _draftSeq = 0;
+  String _userId = '';
+  String? _userRole;
+  // When on, every edit is sent to the server at once instead of waiting
+  // for Sync. Coordinator assignments always save at once.
+  bool _autoSave = false;
 
   // ─── Row / bulk delete state ──────────────────────────────────────────────
   bool _isDeleting = false;
@@ -279,20 +249,25 @@ class _ProductionManagementScreenState
   // an Admin toggles the import switch on the Access Provider page while this
   // screen is mounted.
   VoidCallback? _importEnabledListener;
-  // grid_id (shotId) values checked for bulk delete.
-  final Set<String> _selectedGridIds = {};
+
+  /// Checked rows that exist on the server (draft rows are discarded on
+  /// Refresh, never deleted).
+  Set<String> get _selectedGridIds =>
+      _sheet.checkedRowIds.where((id) => !_isDraftId(id)).toSet();
 
   // Show/hide the spreadsheet-style cell borders on the grid (toggled via the
-  // "Cell Borders" checkbox in the toolbar). On by default to match the Excel
+  // "Cell Borders" button in the toolbar). On by default to match the Excel
   // template look.
   bool _showCellBorders = true;
 
-  // ─── Inline editing state ─────────────────────────────────────────────────
-  // Key: "shotId|fieldKey". Tracks which cell is currently showing a TextField.
-  String? _editingCellKey;
-  // shotId -> {fieldKey: newValue} — cells edited but not yet synced.
+  // ─── Pending (unsynced) edits ─────────────────────────────────────────────
+  // shotId -> {fieldKey: value} — cells edited but not yet synced (amber
+  // corner in the grid). Sync sends them; Auto-save sends them at once.
   final Map<String, Map<String, dynamic>> _pendingEdits = {};
-  final Set<String> _savingCellEdits = {};
+  // shotId -> {fieldKey: server value} for every pending cell, so editing a
+  // cell back to what the server holds clears its pending marker, and a
+  // refused cell can be shown with the server's value again.
+  final Map<String, Map<String, Object?>> _serverValues = {};
 
   // ─── Filter state (mirrors the Projects screen flow) ─────────────────────
   // Freeform text filters (substring, case-insensitive).
@@ -336,8 +311,19 @@ class _ProductionManagementScreenState
   @override
   void initState() {
     super.initState();
-    _scrollController.addListener(_onScroll);
-    _loadGrid(reset: true);
+    _sheet.isDirty = (rowId, key) =>
+        _pendingEdits[rowId]?.containsKey(key) ?? false;
+    final me = context.read<AuthController>().currentUser;
+    _userId = me?.userId ?? '';
+    _userRole = me?.role;
+    // Any grid change (edits, new rows) is worth saving for a reload.
+    _sheet.addListener(_scheduleSessionSave);
+    // Restore the last session (filters, unsynced edits, new rows) before
+    // the first load so the rows come back exactly as the user left them.
+    _restoreSession().whenComplete(() {
+      _sessionReady = true;
+      if (mounted) _loadGrid(reset: true);
+    });
     _loadCoordinatorNames();
     // Delete options (row delete + bulk delete) follow the per-department
     // delete switch — every user whose department has it enabled gets them.
@@ -345,7 +331,11 @@ class _ProductionManagementScreenState
       if (!mounted) return;
       final user = context.read<AuthController>().currentUser;
       final access = context.read<AccessProvider>();
+      final presence = GridPresenceClient(grid: _gridId)..connect();
+      _rowUpdateSub = presence.rowUpdates.listen(_onRemoteRowUpdate);
+      _rowsChangedSub = presence.rowsChanged.listen(_onRemoteRowsChanged);
       setState(() {
+        _presence = presence;
         _deleteEnabled = access.deleteEnabledForDepartment(user?.department);
         _importEnabled = access.importEnabledForDepartment(user?.department);
       });
@@ -393,6 +383,7 @@ class _ProductionManagementScreenState
             ..sort();
       if (!mounted) return;
       setState(() => _coordinatorNames = names);
+      _sheet.setColumns(_sheetColumns());
     } catch (e) {
       debugPrint('ProductionManagementScreen._loadCoordinatorNames error: $e');
     }
@@ -408,120 +399,95 @@ class _ProductionManagementScreenState
     if (importListener != null) {
       context.read<AccessProvider>().removeListener(importListener);
     }
+    _rowUpdateSub?.cancel();
+    _rowsChangedSub?.cancel();
+    _presence?.dispose();
+    _sheet.removeListener(_scheduleSessionSave);
+    if (_userId.isNotEmpty && _sessionReady) {
+      GridSessionStore.save(_sessionKey, _sessionJson());
+      GridSessionStore.flush(_sessionKey);
+    }
+    _sheet.dispose();
     _csvPasteController.dispose();
     _filterDebounce?.cancel();
-    _scrollController
-      ..removeListener(_onScroll)
-      ..dispose();
-    _gridFocusNode.dispose();
     super.dispose();
   }
 
-  /// (Re)loads the grid from the backend with the active filters.
-  ///
-  /// [reset] (initial load / filter change) starts over with the first
-  /// [_pageSize] rows. Otherwise — after Sync, import, delete or Refresh — the
-  /// same number of rows the user had already scrolled through is fetched
-  /// again, so the grid refreshes in place instead of jumping back to 15.
+  /// (Re)loads the whole grid with the Filters-dialog filters applied on the
+  /// server. Unsynced edits stay on top of the fresh server values, and the
+  /// grid keeps its scroll position, column filters and sorting.
   Future<void> _loadGrid({bool reset = false}) async {
     if (!mounted) return;
     final generation = ++_loadGeneration;
-    final limit = reset
-        ? _pageSize
-        : (_rows.length < _pageSize ? _pageSize : _rows.length);
     setState(() {
-      // Keep the current rows on screen during an in-place refresh; only a
-      // reset (or the very first load) shows the full-grid loader.
-      _isLoading = reset || _rows.isEmpty;
+      // Only the very first load replaces the grid with a loader.
+      _isLoading = _rows.isEmpty;
       _loadError = null;
-      _loadMoreError = null;
-      _isLoadingMore = false;
     });
     final response = await _productionService.getProductionGrid(
-      limit: limit,
-      offset: 0,
       filters: _filterPayload(),
     );
     if (!mounted || generation != _loadGeneration) return;
-    setState(() {
-      _isLoading = false;
-      if (response['success'] == true) {
-        // Keep each persisted grid_id visible. Two physical rows can share
-        // the same display fields, and collapsing them makes a delete appear
-        // to do nothing when the surviving row is fetched again.
-        _rows = List<Map<String, dynamic>>.from(response['rows'] ?? []);
-        _totalRows = (response['total'] as num?)?.toInt() ?? _rows.length;
-        _hasMore = response['hasMore'] == true;
-        _rowsByDisplayIndex.clear();
-        if (reset) _clearCellSelection();
-      } else {
-        _loadError = response['error'] ?? 'Failed to load production grid';
-      }
-    });
-    if (reset && _scrollController.hasClients) {
-      _scrollController.jumpTo(0);
-    }
-    _fillViewportIfNeeded();
-  }
-
-  /// Fetches the next [_pageSize] filtered rows and appends them.
-  Future<void> _loadMore() async {
-    if (_isLoading || _isLoadingMore || !_hasMore || _loadMoreError != null) {
+    if (response['success'] != true) {
+      setState(() {
+        _isLoading = false;
+        _loadError = (response['error'] ?? 'Failed to load production grid')
+            .toString();
+      });
       return;
     }
-    final generation = _loadGeneration;
-    setState(() => _isLoadingMore = true);
-    final response = await _productionService.getProductionGrid(
-      limit: _pageSize,
-      offset: _rows.length,
-      filters: _filterPayload(),
-    );
-    // A filter change or refresh started meanwhile — its rows win.
-    if (!mounted || generation != _loadGeneration) return;
+    final rows = List<Map<String, dynamic>>.from(response['rows'] ?? const []);
+    for (final row in rows) {
+      final id = row['shotId']?.toString() ?? '';
+      final pending = _pendingEdits[id];
+      if (pending == null) continue;
+      final server = _serverValues.putIfAbsent(id, () => {});
+      pending.forEach((key, value) {
+        server[key] = _cellValue(key, row[key]);
+        row[key] = value;
+      });
+    }
     setState(() {
-      _isLoadingMore = false;
-      if (response['success'] == true) {
-        final page = List<Map<String, dynamic>>.from(response['rows'] ?? []);
-        // Rows can shift between requests (another user imports or deletes),
-        // so skip any grid_id that is already on screen.
-        final loadedIds = _rows.map((r) => r['shotId']).toSet();
-        _rows = [
-          ..._rows,
-          ...page.where((r) => !loadedIds.contains(r['shotId'])),
-        ];
-        _totalRows = (response['total'] as num?)?.toInt() ?? _totalRows;
-        _hasMore = response['hasMore'] == true && page.isNotEmpty;
-      } else {
-        _loadMoreError = response['error'] ?? 'Failed to load more rows';
-      }
+      _isLoading = false;
+      _rows = rows;
     });
-    _fillViewportIfNeeded();
+    _sheet.setColumns(_sheetColumns());
+    _sheet.setRows(rows.map(_toSheetRow).toList());
+    if (reset) _sheet.clearSelection();
   }
 
-  /// Retries a failed [_loadMore] (footer "Retry" button).
-  void _retryLoadMore() {
-    setState(() => _loadMoreError = null);
-    _loadMore();
-  }
-
-  void _onScroll() {
-    if (!_scrollController.hasClients) return;
-    final position = _scrollController.position;
-    if (position.pixels >= position.maxScrollExtent - _loadMoreThreshold) {
-      _loadMore();
+  /// Another user saved a row: show their values in place (this user's own
+  /// unsynced cells are kept).
+  void _onRemoteRowUpdate(PresenceRowUpdate update) {
+    if (!mounted) return;
+    final keep = _pendingEdits[update.rowId]?.keys.toSet() ?? <String>{};
+    final values = _toSheetRow({...update.row, 'shotId': update.rowId}).values
+      ..remove('sNo');
+    _sheet.replaceRowValues(update.rowId, values, keepKeys: keep);
+    final index = _rows.indexWhere((r) => r['shotId'] == update.rowId);
+    if (index != -1) {
+      update.row.forEach((key, value) {
+        if (key != 'sNo' && !keep.contains(key)) _rows[index][key] = value;
+      });
     }
   }
 
-  /// When the loaded rows don't fill the screen there is nothing to scroll,
-  /// so [_onScroll] would never fire — keep fetching until the page can
-  /// scroll or the backend runs out of rows.
-  void _fillViewportIfNeeded() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_hasMore || !_scrollController.hasClients) return;
-      if (_scrollController.position.maxScrollExtent <= _loadMoreThreshold) {
-        _loadMore();
-      }
-    });
+  /// Another user added or deleted rows: reload, unless that would collide
+  /// with this user's unsaved work.
+  void _onRemoteRowsChanged(String byName) {
+    if (!mounted) return;
+    if (_pendingEdits.isEmpty && _sheet.drafts.isEmpty) {
+      _loadGrid();
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          '$byName added or removed rows. Sync your edits, then Refresh to '
+          'see them.',
+        ),
+      ),
+    );
   }
 
   /// Filters as the backend expects them (see `production/grid_filters.py`).
@@ -558,174 +524,313 @@ class _ProductionManagementScreenState
     };
   }
 
-  /// Re-fetches from the first page once filter changes settle.
+  /// Re-fetches once filter changes settle.
   void _onFiltersChanged() {
     _filterDebounce?.cancel();
     _filterDebounce = Timer(const Duration(milliseconds: 250), () {
-      if (mounted) _loadGrid(reset: true);
+      if (!mounted) return;
+      _scheduleSessionSave();
+      _loadGrid(reset: true);
     });
   }
 
+  /// Sets every Filters-dialog field from a [_filterPayload]-shaped map.
+  void _applyFilterPayload(Map<String, dynamic> payload) {
+    final text = payload['text'] is Map
+        ? Map<String, dynamic>.from(payload['text'] as Map)
+        : const <String, dynamic>{};
+    final chips = payload['chips'] is Map
+        ? Map<String, dynamic>.from(payload['chips'] as Map)
+        : const <String, dynamic>{};
+    String t(String key) => (text[key] ?? '').toString();
+    Set<String> c(String key) => chips[key] is List
+        ? (chips[key] as List).map((e) => e.toString()).toSet()
+        : <String>{};
+    _shotIdFilter = t('shotCode');
+    _clientForRefFilter = t('clientForRef');
+    _clientFilter = t('client');
+    _showFilter = t('show');
+    _reviewNotesFilter = t('reviewNotes');
+    _framesFilter = t('frames');
+    _shotsReceivedDateFilter = t('shotsReceivedDate');
+    _wipEtaFilter = t('wipEta');
+    _etaFilter = t('eta');
+    _deliveredOnFilter = t('deliveredOn');
+    _flEtaFilter = t('flEta');
+    _shotMandaysFilter = t('shotMandays');
+    _approvedClientMdFilter = t('approvedClientMd');
+    _flMandaysFilter = t('flMandays');
+    _reviewNotesChips = c('reviewNotes');
+    _statusChips = c('status');
+    _tasksChips = c('tasks');
+    _coordinatorChips = c('coordinator');
+    _workStationChips = c('workStation');
+    _monthChips = c('month');
+    _departmentFilter =
+        (payload['department'] ?? _allDepartmentOption).toString();
+  }
+
+  /// The Filters-dialog filters as removable chips.
+  List<ActiveFilter> _activeFilterChips() {
+    final payload = _filterPayload();
+    String label(String key) => _sheet.column(key)?.label ?? key;
+    void remove(void Function(Map<String, dynamic> p) edit) {
+      final next = _filterPayload();
+      edit(next);
+      setState(() => _applyFilterPayload(next));
+      _onFiltersChanged();
+    }
+
+    return [
+      if (payload['department'] != null)
+        ActiveFilter(
+          label: 'Department',
+          value: payload['department'].toString(),
+          onRemove: () => remove((p) => p.remove('department')),
+        ),
+      for (final e in ((payload['chips'] as Map?) ?? const {}).entries)
+        ActiveFilter(
+          label: label(e.key.toString()),
+          value: (e.value as List).join(', '),
+          onRemove: () => remove((p) => (p['chips'] as Map).remove(e.key)),
+        ),
+      for (final e in ((payload['text'] as Map?) ?? const {}).entries)
+        ActiveFilter(
+          label: label(e.key.toString()),
+          value: '“${e.value}”',
+          onRemove: () => remove((p) => (p['text'] as Map).remove(e.key)),
+        ),
+    ];
+  }
+
+  void _clearAllFilters() {
+    setState(() => _applyFilterPayload(const {}));
+    _onFiltersChanged();
+  }
+
+  // ─── Session persistence (survives a page reload) ─────────────────────────
+  String get _sessionKey => 'production.$_userId';
+
+  // False until the stored session was read, so an early grid change can't
+  // overwrite it with an empty one.
+  bool _sessionReady = false;
+
+  Map<String, dynamic> _sessionJson() => {
+    'filters': _filterPayload(),
+    'pending': _pendingEdits,
+    'server': _serverValues,
+    'drafts': [
+      for (final d in _sheet.drafts) {'id': d.id, 'values': d.values},
+    ],
+    'draftSeq': _draftSeq,
+    'autoSave': _autoSave,
+    'borders': _showCellBorders,
+  };
+
+  void _scheduleSessionSave() {
+    if (_userId.isEmpty || !_sessionReady) return;
+    GridSessionStore.save(_sessionKey, _sessionJson());
+  }
+
+  Future<void> _restoreSession() async {
+    if (_userId.isEmpty) return;
+    final session = await GridSessionStore.load(_sessionKey);
+    if (session == null || !mounted) return;
+    Map<String, Map<String, T>> nested<T>(Object? raw) => {
+      if (raw is Map)
+        for (final e in raw.entries)
+          if (e.value is Map)
+            e.key.toString(): Map<String, T>.from(e.value as Map),
+    };
+    setState(() {
+      if (session['filters'] is Map) {
+        _applyFilterPayload(Map<String, dynamic>.from(session['filters']));
+      }
+      _pendingEdits
+        ..clear()
+        ..addAll(nested<dynamic>(session['pending']));
+      _serverValues
+        ..clear()
+        ..addAll(nested<Object?>(session['server']));
+      _draftSeq = (session['draftSeq'] as num?)?.toInt() ?? _draftSeq;
+      _autoSave = session['autoSave'] == true;
+      _showCellBorders = session['borders'] != false;
+    });
+    final drafts = session['drafts'];
+    if (drafts is List) {
+      _sheet.addDraftRows([
+        for (final d in drafts)
+          if (d is Map && d['values'] is Map)
+            SheetRow(
+              id: d['id'].toString(),
+              isDraft: true,
+              values: Map<String, Object?>.from(d['values'] as Map),
+            ),
+      ]);
+    }
+    final restored = _pendingEditCount + _sheet.drafts.length;
+    if (restored > 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Restored $restored unsynced change(s) from your last session. '
+            'Sync to save them.',
+          ),
+        ),
+      );
+    }
+  }
+
   // ─── Helpers ──────────────────────────────────────────────────────────────
-  bool get _hasPendingEdits => _pendingEdits.isNotEmpty;
+  static bool _isDraftId(String id) => id.startsWith('draft-');
+
+  bool get _hasPendingEdits =>
+      _pendingEdits.isNotEmpty || _sheet.drafts.isNotEmpty;
 
   int get _pendingEditCount =>
       _pendingEdits.values.fold<int>(0, (sum, updates) => sum + updates.length);
 
-  String _cellKey(String shotId, String fieldKey) => '$shotId|$fieldKey';
+  /// A blank row the grid adds when a paste or fill runs past the last row.
+  /// It is created on the server by Sync once it has a Shot ID and Tasks.
+  /// Only users whose department may import/create rows get new rows.
+  SheetRow? _newDraftRow() => _importEnabled
+      ? SheetRow(id: 'draft-${++_draftSeq}', isDraft: true, values: {})
+      : null;
 
-  dynamic _displayValue(Map<String, dynamic> row, String fieldKey) {
-    final shotId = row['shotId'];
-    final pending = _pendingEdits[shotId]?[fieldKey];
-    if (pending != null) return pending;
-    final value = row[fieldKey];
-    if (value == null || value.toString().trim().isEmpty) return null;
-    return value;
-  }
+  /// A grid row (API json) as the spreadsheet stores it: dates as ISO,
+  /// numbers as numbers, blanks as null.
+  SheetRow _toSheetRow(Map<String, dynamic> r) => SheetRow(
+    id: (r['shotId'] ?? '').toString(),
+    values: {for (final key in _gridKeys) key: _cellValue(key, r[key])},
+    data: r,
+  );
 
-  // ─── Content-driven column widths ─────────────────────────────────────────
-  // Columns size themselves to their content instead of a hard-coded pixel
-  // width, so a column grows when its data does — once Tasks started holding
-  // "ROTO, PAINT" the old 100px no longer fitted it. Laying text out is far too
-  // expensive to repeat for every column on every build, so measurements are
-  // memoised per loaded data set.
-  List<Map<String, dynamic>>? _widthsForRows;
-  double? _widthsForTextScale;
-  final Map<String, double> _columnWidthCache = <String, double>{};
-
-  /// Width that fits [label] and this column's widest value, plus padding.
-  ///
-  /// [rows] is deliberately the unfiltered data set so columns keep a stable
-  /// width while the user filters, rather than resizing on every keystroke.
-  double _columnWidth(
-    BuildContext context,
-    String key,
-    String label,
-    List<Map<String, dynamic>> rows, {
-    double minWidth = gridColumnMinWidth,
-  }) {
-    final textScale = MediaQuery.textScalerOf(context).scale(12);
-    if (!identical(_widthsForRows, rows) || _widthsForTextScale != textScale) {
-      _columnWidthCache.clear();
-      _widthsForRows = rows;
-      _widthsForTextScale = textScale;
+  static Object? _cellValue(String key, Object? raw) {
+    if (SheetValues.isBlank(raw)) return null;
+    if (_integerColumnKeys.contains(key)) {
+      return SheetValues.asNum(raw)?.toInt() ?? raw.toString();
     }
-    return _columnWidthCache.putIfAbsent(
-      key,
-      () => gridColumnWidth(
-        context,
-        label: label,
-        values: rows.map((row) => row[key]),
-        style: TextStyle(fontSize: SizeConfig.fontSize(context, 12)),
-        minWidth: minWidth,
-      ),
-    );
+    if (_decimalColumnKeys.contains(key)) {
+      return SheetValues.asNum(raw)?.toDouble() ?? raw.toString();
+    }
+    if (_dateColumnKeys.contains(key)) {
+      final d = SheetValues.asDate(raw);
+      return d == null ? raw.toString() : SheetValues.isoDate(d);
+    }
+    return raw.toString().trim();
   }
 
-  /// Floor for numeric columns, which hold short values and stay readable
-  /// narrower than a text column.
-  double _numericMinWidth(BuildContext context) =>
-      SizeConfig.scaleWidth(context, 60);
-
-  void _startEditing(String shotId, String fieldKey) {
-    final key = _cellKey(shotId, fieldKey);
-    if (_savingCellEdits.contains(key)) return;
-    setState(() => _editingCellKey = key);
+  /// A stored cell value as `/grid/sync` expects it.
+  static String _apiValue(Object? value) {
+    if (value == null) return '';
+    if (value is num) return SheetValues.formatNumber(value);
+    return value.toString();
   }
 
-  void _commitEdit(
-    String shotId,
-    String fieldKey,
-    String newValue, {
-    bool saveImmediately = false,
-  }) {
-    final key = _cellKey(shotId, fieldKey);
-    if (_editingCellKey != key) return;
-    final normalized = newValue.trim();
-    final index = _rows.indexWhere((row) => row['shotId'] == shotId);
-    final current = index == -1
-        ? ''
-        : (_displayValue(_rows[index], fieldKey) ?? '').toString().trim();
+  /// Every committed grid change lands here (edit, paste, fill, bulk edit,
+  /// replace, undo/redo). Cells become pending edits for Sync; coordinator
+  /// cells — and every cell while Auto-save is on — are saved at once.
+  Future<SheetCommitResult> _onSheetCommit(SheetChangeBatch batch) async {
+    final toSend = <String, Map<String, dynamic>>{};
     setState(() {
-      _editingCellKey = null;
-      if (current != normalized) {
-        _stageCellValue(shotId, fieldKey, normalized);
-        if (saveImmediately) _savingCellEdits.add(key);
+      for (final c in batch.changes) {
+        if (_isDraftId(c.rowId)) continue; // new rows are created on Sync
+        final server = _serverValues.putIfAbsent(c.rowId, () => {});
+        if (!server.containsKey(c.key)) server[c.key] = c.oldValue;
+        final pending = _pendingEdits.putIfAbsent(c.rowId, () => {});
+        if (SheetValues.same(server[c.key], c.newValue)) {
+          pending.remove(c.key);
+          server.remove(c.key);
+        } else {
+          pending[c.key] = _apiValue(c.newValue);
+          if (_autoSave || c.key == 'coordinator') {
+            (toSend[c.rowId] ??= {})[c.key] = _apiValue(c.newValue);
+          }
+        }
+        if (pending.isEmpty) _pendingEdits.remove(c.rowId);
+        if (server.isEmpty) _serverValues.remove(c.rowId);
+        final index = _rows.indexWhere((r) => r['shotId'] == c.rowId);
+        if (index != -1) _rows[index][c.key] = c.newValue;
       }
     });
-    // Hand keyboard control back to the grid so arrows / Ctrl+C keep working
-    // straight after an edit.
-    _gridFocusNode.requestFocus();
-    if (saveImmediately && current != normalized) {
-      unawaited(_saveCellEdit(shotId, fieldKey, normalized, key));
-    }
+    if (toSend.isEmpty) return const SheetCommitResult.ok();
+    final refused = await _pushEdits(
+      toSend,
+      source: batch.source.name,
+      batchId: batch.id,
+    );
+    return SheetCommitResult([for (final r in refused) r.failure]);
   }
 
-  Future<void> _saveCellEdit(
-    String shotId,
-    String fieldKey,
-    String value,
-    String cellKey,
-  ) async {
-    try {
-      final response = await _productionService.syncProductionGrid([
-        {
-          'shotId': shotId,
-          'updates': {fieldKey: value},
-        },
-      ]);
-      if (!mounted) return;
-      if (response['success'] == true) {
-        setState(() {
-          final pending = _pendingEdits[shotId];
-          if (pending?[fieldKey] == value) {
-            pending!.remove(fieldKey);
-            if (pending.isEmpty) _pendingEdits.remove(shotId);
-          }
-        });
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('Saved $fieldKey.')));
-      } else {
-        final errors = response['errors'];
-        final message = errors is List && errors.isNotEmpty
-            ? '${errors.length} row(s) had errors.'
-            : (response['error'] ?? 'Save failed').toString();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Failed to save $fieldKey: $message')),
+  /// Sends `{gridId: {field: value}}` to `/grid/sync`. Cells the server took
+  /// stop being pending. Refused cells (invalid value, or another user is
+  /// editing them) are returned with the server value to show again, and
+  /// also stop being pending.
+  Future<List<({SheetCommitFailure failure, Object? serverValue})>>
+  _pushEdits(
+    Map<String, Map<String, dynamic>> updates, {
+    String? source,
+    String? batchId,
+  }) async {
+    final ids = updates.keys.toList();
+    final response = await _productionService.syncProductionGrid(
+      [
+        for (final id in ids) {'shotId': id, 'updates': updates[id]},
+      ],
+      source: source,
+      batchId: batchId,
+    );
+    final refused = <({SheetCommitFailure failure, Object? serverValue})>[];
+    void refuse(String id, String key, String message) => refused.add((
+      failure: SheetCommitFailure(id, key, message),
+      serverValue: _serverValues[id]?[key],
+    ));
+
+    if (response['success'] != true) {
+      final message = (response['error'] ?? 'Save failed').toString();
+      for (final id in ids) {
+        for (final key in updates[id]!.keys) {
+          refuse(id, key, message);
+        }
+      }
+    } else {
+      for (final e in (response['cellErrors'] as List?) ?? const []) {
+        if (e is! Map) continue;
+        refuse(
+          (e['shotId'] ?? '').toString(),
+          (e['field'] ?? '').toString(),
+          (e['error'] ?? 'Refused by the server').toString(),
         );
       }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Failed to save $fieldKey: $e')));
+      for (final e in (response['errors'] as List?) ?? const []) {
+        if (e is! Map) continue;
+        final index = (e['row'] as num?)?.toInt();
+        final id =
+            e['shotId']?.toString() ??
+            (index != null && index < ids.length ? ids[index] : null);
+        if (id == null || !updates.containsKey(id)) continue;
+        for (final key in updates[id]!.keys) {
+          refuse(id, key, (e['error'] ?? 'Save failed').toString());
+        }
       }
-    } finally {
-      if (mounted) {
-        setState(() => _savingCellEdits.remove(cellKey));
+    }
+    if (!mounted) return refused;
+    setState(() {
+      for (final id in ids) {
+        final pending = _pendingEdits[id];
+        for (final entry in updates[id]!.entries) {
+          // A cell edited again while this request ran stays pending.
+          if (pending != null && pending[entry.key] == entry.value) {
+            pending.remove(entry.key);
+            _serverValues[id]?.remove(entry.key);
+          }
+        }
+        if (pending != null && pending.isEmpty) _pendingEdits.remove(id);
+        if (_serverValues[id]?.isEmpty ?? false) _serverValues.remove(id);
       }
-    }
-  }
-
-  /// Records [newValue] as a pending (unsynced) edit when it differs from the
-  /// cell's current value, and mirrors it into the loaded row. Call inside
-  /// `setState`. Shared by inline editing and Ctrl+V paste.
-  void _stageCellValue(String shotId, String fieldKey, String newValue) {
-    final index = _rows.indexWhere((r) => r['shotId'] == shotId);
-    final current = index == -1 ? null : _displayValue(_rows[index], fieldKey);
-    final normalized = newValue.trim();
-    if ((current ?? '').toString() == normalized) return;
-    _pendingEdits.putIfAbsent(shotId, () => {})[fieldKey] = normalized;
-    // Reflect the new value in the local row so the grid shows it.
-    if (index != -1) {
-      _rows[index][fieldKey] = normalized;
-    }
-  }
-
-  void _cancelEditing() {
-    if (_editingCellKey != null) {
-      setState(() => _editingCellKey = null);
-    }
+    });
+    _scheduleSessionSave();
+    return refused;
   }
 
   // ─── Filtering ────────────────────────────────────────────────────────────
@@ -761,76 +866,6 @@ class _ProductionManagementScreenState
         _workStationChips.length +
         _monthChips.length;
     return count;
-  }
-
-  /// Column-header / mobile filter sheet entry point (single-select per
-  /// column, same wiring as the Projects grid).
-  void _applyColumnFilter(String fieldKey, dynamic value) {
-    _onFiltersChanged();
-    setState(() {
-      final v = value is String ? value : value.toString();
-      switch (fieldKey) {
-        case 'shotCode':
-          _shotIdFilter = v;
-          break;
-        case 'clientForRef':
-          _clientForRefFilter = v;
-          break;
-        case 'client':
-          _clientFilter = v;
-          break;
-        case 'show':
-          _showFilter = v;
-          break;
-        case 'reviewNotes':
-          _reviewNotesChips = v.isEmpty ? {} : {v};
-          break;
-        case 'frames':
-          _framesFilter = v;
-          break;
-        case 'shotsReceivedDate':
-          _shotsReceivedDateFilter = v;
-          break;
-        case 'wipEta':
-          _wipEtaFilter = v;
-          break;
-        case 'eta':
-          _etaFilter = v;
-          break;
-        case 'deliveredOn':
-          _deliveredOnFilter = v;
-          break;
-        case 'flEta':
-          _flEtaFilter = v;
-          break;
-        case 'shotMandays':
-          _shotMandaysFilter = v;
-          break;
-        case 'approvedClientMd':
-          _approvedClientMdFilter = v;
-          break;
-        case 'flMandays':
-          _flMandaysFilter = v;
-          break;
-        case 'status':
-          _statusChips = v.isEmpty ? {} : {v};
-          break;
-        case 'tasks':
-          _tasksChips = v.isEmpty ? {} : {v};
-          break;
-        case 'coordinator':
-          _coordinatorChips = v.isEmpty ? {} : {v};
-          break;
-        case 'workStation':
-          _workStationChips = v.isEmpty ? {} : {v};
-          break;
-        case 'month':
-          _monthChips = v.isEmpty ? {} : {v};
-          break;
-        default:
-          break;
-      }
-    });
   }
 
   /// Opens the full filter dialog (chip sub-pages + freeform search).
@@ -891,51 +926,82 @@ class _ProductionManagementScreenState
     });
   }
 
-  // ─── Sync edited cells to the server ──────────────────────────────────────
+  // ─── Sync edited cells & new rows to the server ──────────────────────────
   Future<void> _syncEdits() async {
-    if (!_hasPendingEdits || _isSyncing || _savingCellEdits.isNotEmpty) return;
-
+    if (!_hasPendingEdits || _isSyncing) return;
     setState(() => _isSyncing = true);
+    final messenger = ScaffoldMessenger.of(context);
     try {
-      final rows = _pendingEdits.entries
-          .map((entry) => {'shotId': entry.key, 'updates': entry.value})
-          .toList();
-
-      final response = await _productionService.syncProductionGrid(rows);
-      if (!mounted) return;
-
-      if (response['success'] == true) {
-        setState(() {
-          _pendingEdits.clear();
-          _editingCellKey = null;
-        });
-        // Refresh from server so values match exactly (dates, decimals, etc).
-        await _loadGrid();
-        if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Synced ${response['updated'] ?? rows.length} row(s) successfully.',
-            ),
-          ),
-        );
-      } else {
-        final errors = response['errors'] as List? ?? [];
-        final msg = errors.isNotEmpty
-            ? 'Sync failed: ${errors.length} row(s) had errors.'
-            : (response['error'] ?? 'Sync failed');
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(msg)));
+      final cellCount = _pendingEditCount;
+      var refused = <({SheetCommitFailure failure, Object? serverValue})>[];
+      if (_pendingEdits.isNotEmpty) {
+        refused = await _pushEdits({
+          for (final e in _pendingEdits.entries) e.key: {...e.value},
+        }, source: 'edit');
+        for (final r in refused) {
+          _sheet.revertCell(
+            r.failure.rowId,
+            r.failure.key,
+            r.serverValue,
+            r.failure.message,
+          );
+        }
       }
-    } catch (e) {
+      final (created, draftProblems) = await _saveDraftRows();
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Sync failed: $e')));
+      // Refresh from server so values match exactly (dates, decimals, etc).
+      await _loadGrid();
+      final parts = <String>[
+        if (cellCount > 0) 'Synced ${cellCount - refused.length} cell(s)',
+        if (created > 0) 'created $created new row(s)',
+        if (refused.isNotEmpty)
+          '${refused.length} not saved (${refused.first.failure.message})',
+        ...draftProblems.take(2),
+      ];
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(parts.isEmpty ? 'Nothing to sync.' : parts.join(' · ')),
+        ),
+      );
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('Sync failed: $e')));
     } finally {
-      if (mounted) {
-        setState(() => _isSyncing = false);
+      if (mounted) setState(() => _isSyncing = false);
+    }
+  }
+
+  /// Creates the draft rows that a paste or fill added past the last row.
+  /// Returns how many were created and why others were not.
+  Future<(int, List<String>)> _saveDraftRows() async {
+    var created = 0;
+    final problems = <String>[];
+    final done = <String>[];
+    final drafts = _sheet.drafts;
+    for (var i = 0; i < drafts.length; i++) {
+      final values = drafts[i].values;
+      if (values.values.every(SheetValues.isBlank)) {
+        done.add(drafts[i].id); // nothing typed: just drop it
+        continue;
+      }
+      if (SheetValues.isBlank(values['shotCode']) ||
+          SheetValues.isBlank(values['tasks'])) {
+        problems.add('New row ${i + 1} needs a Shot ID and Tasks');
+        continue;
+      }
+      final response = await _productionService.createProductionGridRow({
+        for (final key in _gridKeys)
+          if (key != 'sNo' && !SheetValues.isBlank(values[key]))
+            key: _apiValue(values[key]),
+      });
+      if (response['success'] == true) {
+        created++;
+        done.add(drafts[i].id);
+      } else {
+        problems.add('New row ${i + 1}: ${response['error']}');
       }
     }
+    if (done.isNotEmpty) _sheet.removeRows(done);
+    return (created, problems);
   }
 
   // ─── Excel export (mirrors the template format) ──────────────────────────
@@ -1468,39 +1534,6 @@ class _ProductionManagementScreenState
   }
 
   // ─── Manual creation ─────────────────────────────────────────────────────
-  void _openCreateMenu() {
-    // Create actions (New Grid Row) follow the department import switch —
-    // same gate the backend applies to create_production_grid_row.
-    if (!_importEnabled) return;
-    if (_isSyncing || _isImporting) return;
-    showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Create'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.add_box_outlined),
-              title: const Text('New Grid Row'),
-              subtitle: const Text('Manually add a shot to the grid'),
-              onTap: () {
-                Navigator.pop(dialogContext);
-                _openNewRowDialog();
-              },
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('Cancel'),
-          ),
-        ],
-      ),
-    );
-  }
-
   Future<void> _openNewRowDialog() async {
     final created = await showDialog<bool>(
       context: context,
@@ -1643,7 +1676,7 @@ class _ProductionManagementScreenState
         final deleted = response['deleted'] as int? ?? count;
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text('$deleted row(s) deleted.')));
-        setState(() => _selectedGridIds.clear());
+        _sheet.clearChecked();
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text('Bulk delete failed: ${response['error']}')),
@@ -1659,379 +1692,217 @@ class _ProductionManagementScreenState
   }
 
   // ─── Toolbar ──────────────────────────────────────────────────────────────
-  /// True when every loaded row is selected — drives the Select All /
-  /// Deselect All toggle label. Rows not yet scrolled into the grid are not
-  /// included.
-  bool get _allGridRowsSelected {
-    final ids = _rows
-        .map((r) => r['shotId']?.toString() ?? '')
-        .where((id) => id.isNotEmpty)
-        .toList();
-    if (ids.isEmpty) return false;
-    return ids.every(_selectedGridIds.contains);
-  }
-
-  /// Selects every loaded row; when they're all selected already it deselects
-  /// them instead.
-  void _toggleSelectAllGridRows() {
-    setState(() {
-      final allIds = _rows
-          .map((r) => r['shotId']?.toString() ?? '')
-          .where((id) => id.isNotEmpty)
-          .toList();
-      if (allIds.isEmpty) return;
-      if (allIds.every(_selectedGridIds.contains)) {
-        _selectedGridIds.removeAll(allIds);
-      } else {
-        _selectedGridIds.addAll(allIds);
+  /// Delete checked rows: one row uses the single-row confirmation, several
+  /// the bulk one.
+  void _deleteChecked() {
+    final ids = _selectedGridIds;
+    if (ids.length == 1) {
+      final row = _rows.where((r) => r['shotId'] == ids.first).firstOrNull;
+      if (row != null) {
+        _confirmDeleteRow(row);
+        return;
       }
-    });
+    }
+    _confirmBulkDelete();
   }
 
-  Widget _toolbar(BuildContext context) {
-    return Wrap(
-      alignment: WrapAlignment.start,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      spacing: SizeConfig.scaleWidth(context, 12),
-      runSpacing: SizeConfig.scaleHeight(context, 12),
-      children: [
-        OutlinedButton.icon(
-          onPressed: _selectionRect == null && _selectedGridIds.isEmpty
-              ? null
-              : _copySelection,
-          icon: const Icon(Icons.copy_outlined),
-          label: const Text('Copy'),
-        ),
-        OutlinedButton.icon(
-          onPressed: _selectionFocus == null ? null : _pasteFromClipboard,
-          icon: const Icon(Icons.content_paste_outlined),
-          label: const Text('Paste'),
-        ),
-        ElevatedButton.icon(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.brandGreen,
-            foregroundColor: Colors.white,
-            fixedSize: SizeConfig.buttonFixedSize(context, 170, 40),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(
-                SizeConfig.scaleWidth(context, 2),
-              ),
-            ),
-          ),
-          onPressed:
-              (_isSyncing || _savingCellEdits.isNotEmpty || !_hasPendingEdits)
-              ? null
-              : _syncEdits,
-          icon: _isSyncing
-              ? SizeConfig.loadingIndicator(size: 14, stroke: 2)
-              : const Icon(Icons.sync_outlined),
-          label: Text(
-            _pendingEditCount > 0 ? 'Sync ($_pendingEditCount)' : 'Sync',
-          ),
-        ),
-        ElevatedButton.icon(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.brandGreen,
-            foregroundColor: Colors.white,
-            fixedSize: SizeConfig.buttonFixedSize(context, 160, 40),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(
-                SizeConfig.scaleWidth(context, 2),
-              ),
-            ),
-          ),
-          onPressed: _isExporting ? null : _exportAsExcel,
-          icon: _isExporting
-              ? SizeConfig.loadingIndicator(size: 14, stroke: 2)
-              : const Icon(Icons.download_outlined),
-          label: const Text('Export Excel'),
-        ),
-        // Import File / Paste CSV only exist while the department import
-        // switch is ON — toggling it off in the Access Provider removes the
-        // importing headers for this department entirely.
-        if (_importEnabled) ...[
-          // import-or-create enabled
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              fixedSize: SizeConfig.buttonFixedSize(context, 150, 40),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(
-                  SizeConfig.scaleWidth(context, 2),
-                ),
-              ),
-            ),
-            onPressed: _isImporting ? null : _openPasteCsvDialog,
-            icon: _isImporting
-                ? SizeConfig.loadingIndicator(size: 14, stroke: 2)
-                : const Icon(Icons.content_paste_outlined),
-            label: const Text('Paste CSV'),
-          ),
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              fixedSize: SizeConfig.buttonFixedSize(context, 150, 40),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(
-                  SizeConfig.scaleWidth(context, 2),
-                ),
-              ),
-            ),
-            onPressed: _isImporting ? null : _pickAndParseExcel,
-            icon: _isImporting
-                ? SizeConfig.loadingIndicator(size: 14, stroke: 2)
-                : const Icon(Icons.upload_file_outlined),
-            label: const Text('Import File'),
-          ),
-        ],
-        OutlinedButton.icon(
-          style: OutlinedButton.styleFrom(
-            fixedSize: SizeConfig.buttonFixedSize(context, 150, 40),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(
-                SizeConfig.scaleWidth(context, 2),
-              ),
-            ),
-          ),
-          onPressed: _isLoading ? null : _loadGrid,
-          icon: const Icon(Icons.refresh_outlined),
-          label: const Text('Refresh'),
-        ),
-        OutlinedButton.icon(
-          style: OutlinedButton.styleFrom(
-            fixedSize: SizeConfig.buttonFixedSize(context, 100, 40),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(
-                SizeConfig.scaleWidth(context, 2),
-              ),
-            ),
-          ),
-          onPressed: _isLoading || _isSyncing || _isExporting
-              ? null
-              : () => _showFilterDialog(context),
-          icon: Icon(
-            Icons.filter_alt_outlined,
-            color: _activeFilterCount > 0 ? AppColors.brandGreen : null,
-          ),
-          label: Text(
-            _activeFilterCount > 0
-                ? 'Filters ($_activeFilterCount)'
-                : 'Filters',
-          ),
-        ),
-        OutlinedButton.icon(
-          style: OutlinedButton.styleFrom(
-            fixedSize: Size(
-              SizeConfig.scaleWidth(context, 150),
-              MediaQuery.of(context).size.height * 40 / 768,
-            ),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(
-                SizeConfig.scaleWidth(context, 0),
-              ),
-            ),
-            foregroundColor: _showCellBorders ? AppColors.brandGreen : null,
-            side: BorderSide(
-              color: _showCellBorders
-                  ? AppColors.brandGreen
-                  : Theme.of(context).colorScheme.outlineVariant,
-            ),
-          ),
-          onPressed: () => setState(() => _showCellBorders = !_showCellBorders),
-          icon: Icon(
-            Icons.border_all,
-            size: SizeConfig.iconSize(context, 18),
-            color: _showCellBorders ? AppColors.brandGreen : null,
-          ),
-          label: Text(
-            'Cell Borders',
-            style: TextStyle(
-              color: !_showCellBorders ? AppColors.brandGreen : Colors.white,
-            ),
-          ),
-        ),
-        if (_deleteEnabled && _rows.isNotEmpty) ...[
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              fixedSize: SizeConfig.buttonFixedSize(context, 150, 40),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(
-                  SizeConfig.scaleWidth(context, 2),
-                ),
-              ),
-            ),
-            onPressed: _isDeleting ? null : _toggleSelectAllGridRows,
-            icon: const Icon(Icons.select_all),
-            label: Text(_allGridRowsSelected ? 'Deselect All' : 'Select All'),
-          ),
-          if (_selectedGridIds.isNotEmpty) ...[
-            OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                backgroundColor: Colors.red.shade50,
-                foregroundColor: Colors.red,
-                fixedSize: SizeConfig.buttonFixedSize(context, 180, 40),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(
-                    SizeConfig.scaleWidth(context, 2),
-                  ),
-                ),
-              ),
-              onPressed: (_isDeleting || _selectedGridIds.isEmpty)
-                  ? null
-                  : _confirmBulkDelete,
-              icon: _isDeleting
-                  ? SizeConfig.loadingIndicator(size: 14, stroke: 2)
-                  : const Icon(Icons.delete_forever_outlined),
-              label: Text('Bulk Delete (${_selectedGridIds.length})'),
-            ),
-            OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                fixedSize: SizeConfig.buttonFixedSize(context, 120, 40),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(
-                    SizeConfig.scaleWidth(context, 2),
-                  ),
-                ),
-              ),
-              onPressed: _isDeleting
-                  ? null
-                  : () {
-                      setState(() => _selectedGridIds.clear());
-                    },
-              icon: const Icon(Icons.close),
-              label: const Text('Clear'),
-            ),
-          ],
-        ],
-      ],
-    );
-  }
-
-  // ─── Grid fields (all 20 template columns) ───────────────────────────────
-  List<DynamicTableField> _buildFields(
-    BuildContext context,
-    List<Map<String, dynamic>> rows,
-  ) {
+  /// Live numbers for the page header.
+  List<GridStat> _headerStats() {
+    final total = _rows.length;
+    final visible = _sheet.rowCount - _sheet.drafts.length;
+    var wip = 0;
+    var hold = 0;
+    var overdue = 0;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    for (final r in _rows) {
+      final status = (r['status'] ?? '').toString().trim().toLowerCase();
+      if (status == 'wip') wip++;
+      if (status.contains('hold')) hold++;
+      if (!SheetStatusStyles.isClosed(r['status'])) {
+        final eta = SheetValues.asDate(r['eta']);
+        if (eta != null &&
+            DateTime(eta.year, eta.month, eta.day).isBefore(today)) {
+          overdue++;
+        }
+      }
+    }
+    final unsynced = _pendingEditCount + _sheet.drafts.length;
+    final others = _presence?.others.map((u) => u.userId).toSet().length ?? 0;
     return [
-      if (_deleteEnabled)
-        DynamicTableField(
-          key: 'select',
-          label: '',
-          width: SizeConfig.scaleWidth(context, 48),
-          filterRequired: false,
-          sortable: false,
-          builder: (context, value, row, rowIndex) {
-            final gridId = row['shotId']?.toString() ?? '';
-            final isSelected = _selectedGridIds.contains(gridId);
-            return Checkbox(
-              value: isSelected,
-              onChanged: (checked) {
-                setState(() {
-                  if (checked == true) {
-                    _selectedGridIds.add(gridId);
-                  } else {
-                    _selectedGridIds.remove(gridId);
-                  }
-                });
-              },
-            );
-          },
+      GridStat(
+        label: visible == total ? 'shots' : 'of $total shown',
+        value: '${visible == total ? total : visible}',
+        icon: Icons.table_rows_outlined,
+      ),
+      GridStat(
+        label: 'WIP',
+        value: '$wip',
+        color: SheetStatusStyles.blue,
+        icon: Icons.play_circle_outline,
+      ),
+      GridStat(
+        label: 'on hold',
+        value: '$hold',
+        color: SheetStatusStyles.red,
+        icon: Icons.pause_circle_outline,
+      ),
+      GridStat(
+        label: 'overdue ETA',
+        value: '$overdue',
+        color: overdue > 0 ? GridPalette.danger : GridPalette.muted,
+        icon: Icons.schedule,
+        highlight: overdue > 0,
+        tooltip: 'ETA has passed and the shot is not delivered yet',
+      ),
+      if (unsynced > 0)
+        GridStat(
+          label: 'unsynced',
+          value: '$unsynced',
+          color: GridPalette.warning,
+          icon: Icons.cloud_upload_outlined,
+          highlight: true,
+          tooltip: 'Edited cells and new rows not saved yet — press Sync',
         ),
-      DynamicTableField(
-        key: 'sNo',
-        label: 'S No',
-        width: _columnWidth(
-          context,
-          'sNo',
-          'S No',
-          rows,
-          minWidth: _numericMinWidth(context),
-        ),
-        numeric: true,
-        filterRequired: false,
-        builder: _readOnlyCellBuilder('sNo'),
-      ),
-      _editableField(
-        context,
-        'coordinator',
-        'Co ordinator',
-        rows,
-        suggestions: _coordinatorNames,
-        editOnTap: true,
-        saveImmediately: true,
-      ),
-      _editableField(context, 'month', 'Month', rows),
-      _editableField(
-        context,
-        'shotsReceivedDate',
-        'Shots Received Date',
-        rows,
-        isDate: true,
-      ),
-      _editableField(context, 'clientForRef', 'Client for Ref', rows),
-      _editableField(context, 'client', 'Client', rows),
-      _editableField(context, 'show', 'Show', rows),
-      _editableField(context, 'wipEta', 'WIP ETA', rows, isDate: true),
-      _editableField(context, 'eta', 'ETA', rows, isDate: true),
-      _editableField(context, 'shotCode', 'Shot ID', rows),
-      _editableField(context, 'frames', 'Frames', rows, numeric: true),
-      _editableField(context, 'tasks', 'Tasks', rows),
-      _editableField(context, 'reviewNotes', 'Review Notes', rows),
-      _editableField(
-        context,
-        'status',
-        'Status',
-        rows,
-        options: _statusEditOptions(rows),
-      ),
-      _editableField(
-        context,
-        'deliveredOn',
-        'Delivered on',
-        rows,
-        isDate: true,
-      ),
-      _editableField(context, 'workStation', 'Work station', rows),
-      _editableField(
-        context,
-        'shotMandays',
-        'Shot man-days',
-        rows,
-        numeric: true,
-      ),
-      _editableField(
-        context,
-        'approvedClientMd',
-        'Approved Client MD',
-        rows,
-        numeric: true,
-      ),
-      _editableField(context, 'flEta', 'FL ETA', rows, isDate: true),
-      _editableField(context, 'flMandays', 'FL Man-days', rows, numeric: true),
-      if (_deleteEnabled)
-        DynamicTableField(
-          key: 'actions',
-          label: 'Actions',
-          width: SizeConfig.scaleWidth(context, 90),
-          filterRequired: false,
-          builder: (context, value, row, rowIndex) {
-            return Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                  tooltip: 'Delete row',
-                  onPressed: _isDeleting ? null : () => _confirmDeleteRow(row),
-                  icon: Icon(
-                    Icons.delete_outline,
-                    size: SizeConfig.iconSize(context, 18),
-                    color: Colors.red,
-                  ),
-                ),
-              ],
-            );
-          },
+      if (others > 0)
+        GridStat(
+          label: others == 1 ? 'other user here' : 'other users here',
+          value: '$others',
+          color: GridPalette.info,
+          icon: Icons.people_alt_outlined,
+          tooltip: 'Their cursors show as coloured outlines in the grid',
         ),
     ];
   }
 
+  Widget _toolbar(BuildContext context) {
+    final pendingTotal = _pendingEditCount + _sheet.drafts.length;
+    final checked = _selectedGridIds.length;
+    final busy = _isSyncing || _isImporting;
+    return GridToolbar(
+      groups: [
+        GridToolbarGroup(
+          children: [
+            GridButton(
+              icon: Icons.cloud_upload_outlined,
+              label: 'Sync',
+              kind: GridButtonKind.primary,
+              badge: pendingTotal,
+              busy: _isSyncing,
+              tooltip: 'Save edited cells and new rows to the server',
+              onPressed: _hasPendingEdits ? _syncEdits : null,
+            ),
+            GridButton(
+              icon: _autoSave ? Icons.bolt : Icons.bolt_outlined,
+              label: 'Auto-save',
+              kind: GridButtonKind.toggle,
+              selected: _autoSave,
+              tooltip: _autoSave
+                  ? 'Every edit is saved immediately'
+                  : 'Save every edit immediately instead of waiting for Sync',
+              onPressed: () {
+                setState(() => _autoSave = !_autoSave);
+                _scheduleSessionSave();
+                if (_autoSave && _pendingEdits.isNotEmpty) _syncEdits();
+              },
+            ),
+          ],
+        ),
+        GridToolbarGroup(
+          children: [
+            if (_importEnabled) ...[
+              GridButton(
+                icon: Icons.add,
+                label: 'New row',
+                tooltip: 'Add a shot to the grid',
+                onPressed: busy ? null : _openNewRowDialog,
+              ),
+              GridMenuButton(
+                icon: Icons.upload_file_outlined,
+                label: 'Import',
+                busy: _isImporting,
+                entries: [
+                  GridMenuEntry(
+                    icon: Icons.content_paste_go_outlined,
+                    label: 'Paste CSV',
+                    description: 'Paste rows copied from a spreadsheet',
+                    onSelected: _openPasteCsvDialog,
+                  ),
+                  GridMenuEntry(
+                    icon: Icons.upload_file_outlined,
+                    label: 'Import file',
+                    description: 'Excel or CSV (.xlsx, .xls, .csv)',
+                    onSelected: _pickAndParseExcel,
+                  ),
+                ],
+              ),
+            ],
+            GridButton(
+              icon: Icons.download_outlined,
+              label: 'Export',
+              busy: _isExporting,
+              tooltip: 'Download the grid in the Excel template format',
+              onPressed: _exportAsExcel,
+            ),
+          ],
+        ),
+        GridToolbarGroup(
+          children: [
+            GridButton(
+              icon: Icons.filter_alt_outlined,
+              label: 'Filters',
+              kind: GridButtonKind.toggle,
+              selected: _activeFilterCount > 0,
+              badge: _activeFilterCount,
+              tooltip: 'Filter the rows loaded from the server',
+              onPressed: _isLoading || _isSyncing || _isExporting
+                  ? null
+                  : () => _showFilterDialog(context),
+            ),
+            GridButton(
+              icon: Icons.border_all,
+              label: 'Borders',
+              kind: GridButtonKind.toggle,
+              selected: _showCellBorders,
+              onPressed: () {
+                setState(() => _showCellBorders = !_showCellBorders);
+                _scheduleSessionSave();
+              },
+            ),
+            GridButton(
+              icon: Icons.refresh,
+              label: 'Refresh',
+              busy: _isLoading && _rows.isNotEmpty,
+              tooltip: 'Reload rows from the server (unsynced edits are kept)',
+              onPressed: _isLoading ? null : _loadGrid,
+            ),
+          ],
+        ),
+        if (_deleteEnabled && _rows.isNotEmpty)
+          GridToolbarGroup(
+            children: [
+              GridButton(
+                icon: _sheet.allViewRowsChecked ? Icons.deselect : Icons.select_all,
+                label: _sheet.allViewRowsChecked ? 'Deselect all' : 'Select all',
+                onPressed: _isDeleting
+                    ? null
+                    : () => _sheet.setAllChecked(!_sheet.allViewRowsChecked),
+              ),
+              if (checked > 0)
+                GridButton(
+                  icon: Icons.delete_outline,
+                  label: checked == 1 ? 'Delete row' : 'Delete $checked rows',
+                  kind: GridButtonKind.danger,
+                  busy: _isDeleting,
+                  onPressed: _deleteChecked,
+                ),
+            ],
+          ),
+      ],
+    );
+  }
+
+  // ─── Grid columns (all 20 template columns) ──────────────────────────────
   /// Dropdown options for the Status cell. The import keeps the sheet's own
   /// spelling, so the values present in the grid are offered alongside the
   /// built-in list — otherwise a row reading "Plates received" would show no
@@ -2047,517 +1918,180 @@ class _ProductionManagementScreenState
     return options;
   }
 
-  DynamicTableField _editableField(
-    BuildContext context,
-    String key,
-    String label,
-    List<Map<String, dynamic>> rows, {
-    bool numeric = false,
-    bool isDate = false,
-    List<String>? options,
-    List<String>? suggestions,
-    bool editOnTap = false,
-    bool saveImmediately = false,
-  }) {
-    return DynamicTableField(
+  /// Distinct non-blank values of [key] in the loaded rows, plus [base].
+  List<String> _valueOptions(String key, [List<String> base = const []]) {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final v in [...base, ..._rows.map((r) => (r[key] ?? '').toString())]) {
+      final t = v.trim();
+      if (t.isEmpty || t == 'Blank') continue;
+      if (seen.add(t.toLowerCase())) out.add(t);
+    }
+    return out;
+  }
+
+  /// Production dates display like the Excel template ("Aug-20"); the
+  /// editor, filters and history use the full ISO date.
+  static String _templateDate(Object? value) {
+    final d = SheetValues.asDate(value);
+    if (d == null) return SheetValues.isBlank(value) ? '' : value.toString();
+    return monthDayLabel(d);
+  }
+
+  List<SheetColumn> _sheetColumns() {
+    final overdue = SheetStatusStyles.overdue('status');
+    const artist = {AppConstants.roleArtist};
+    SheetColumn date(String key, String label, {bool late = false}) =>
+        SheetColumn(
+          key: key,
+          label: label,
+          type: SheetColumnType.date,
+          width: 104,
+          formatter: _templateDate,
+          styler: late ? overdue : null,
+          bulkEditable: true,
+        );
+    SheetColumn decimal(String key, String label) => SheetColumn(
       key: key,
       label: label,
-      width: _columnWidth(
-        context,
-        key,
-        label,
-        rows,
-        minWidth: numeric ? _numericMinWidth(context) : gridColumnMinWidth,
+      type: SheetColumnType.decimal,
+      width: 118,
+      hiddenForRoles: artist,
+    );
+    return [
+      const SheetColumn(
+        key: 'sNo',
+        label: 'S No',
+        type: SheetColumnType.integer,
+        width: 64,
+        editable: false,
+        pinnedByDefault: true,
       ),
-      numeric: numeric,
-      builder: (context, value, row, rowIndex) {
-        final shotId = row['shotId']?.toString() ?? '';
-        final display = _displayValue(row, key);
-        return _selectableCell(
-          row: row,
-          rowIndex: rowIndex,
-          fieldKey: key,
-          child: GridEditableCell(
-            fieldKey: key,
-            shotId: shotId,
-            displayValue: display,
-            isEditing: _editingCellKey == _cellKey(shotId, key),
-            isDirty: _pendingEdits[shotId]?[key] != null,
-            numeric: numeric,
-            isDate: isDate,
-            maxLines: 2,
-            options: options,
-            suggestions: suggestions,
-            editOnTap: editOnTap,
-            onStartEdit: () => _startEditing(shotId, key),
-            onCommit: (newValue) => _commitEdit(
-              shotId,
-              key,
-              newValue,
-              saveImmediately: saveImmediately,
-            ),
-            onCancel: _cancelEditing,
-          ),
-        );
-      },
-      onCellDoubleTap: (row, _) {
-        final shotId = row['shotId']?.toString() ?? '';
-        if (shotId.isNotEmpty) _startEditing(shotId, key);
-      },
-    );
-  }
-
-  /// Builder for the read-only columns (S No, Client, Show, Shot ID): plain
-  /// text, as the table renders by default, plus cell selection.
-  DynamicFieldBuilder _readOnlyCellBuilder(String key) {
-    return (context, value, row, rowIndex) {
-      final isEmpty = value == null || value.toString().trim().isEmpty;
-      final text = isEmpty ? '-' : value.toString();
-      return _selectableCell(
-        row: row,
-        rowIndex: rowIndex,
-        fieldKey: key,
-        child: Tooltip(
-          message: text,
-          waitDuration: const Duration(milliseconds: 600),
-          child: Text(
-            text,
-            textAlign: TextAlign.center,
-            softWrap: true,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: Colors.white),
-          ),
-        ),
-      );
-    };
-  }
-
-  // ─── Excel-style selection, copy & paste ──────────────────────────────────
-  //
-  //  Click            select a cell
-  //  Shift+click      extend the selection to the clicked cell
-  //  Arrow keys       move the active cell
-  //  Shift+Arrow      extend / shrink the selection
-  //  Ctrl/Cmd+C       copy the selection (tab-separated, pastes into Excel)
-  //  Ctrl/Cmd+V       paste from the clipboard at the selection
-  //  Esc              clear the selection
-  //
-  // Pasted values become pending edits (amber), exactly like a double-click
-  // edit, and are saved with the Sync button.
-
-  /// Wraps a cell so it can be clicked into the selection and is highlighted
-  /// while selected. A [Listener] is used (not a tap recognizer) so a click
-  /// selects instantly and never competes with the cell's double-click edit.
-  Widget _selectableCell({
-    required Map<String, dynamic> row,
-    required int rowIndex,
-    required String fieldKey,
-    required Widget child,
-  }) {
-    _rowsByDisplayIndex[rowIndex] = row;
-    final col = _selectableColumnKeys.indexOf(fieldKey);
-    final isActive =
-        _selectionFocus?.row == rowIndex && _selectionFocus?.col == col;
-    final isSelected = _isCellSelected(rowIndex, col);
-    return Listener(
-      behavior: HitTestBehavior.translucent,
-      onPointerDown: (event) {
-        if (event.buttons != kPrimaryButton) return; // left click / touch
-        _onCellPointerDown((row: rowIndex, col: col));
-      },
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: isSelected
-              ? AppColors.brandGreen.withValues(alpha: 0.18)
-              : null,
-          border: isActive
-              ? Border.all(color: AppColors.brandGreen, width: 2)
-              : null,
-        ),
-        child: SizedBox(
-          width: double.infinity,
-          child: Center(child: child),
-        ),
+      SheetColumn(
+        key: 'coordinator',
+        label: 'Co ordinator',
+        type: SheetColumnType.select,
+        width: 140,
+        options: _valueOptions('coordinator', _coordinatorNames),
+        bulkEditable: true,
       ),
-    );
-  }
-
-  bool _isCellSelected(int row, int col) {
-    final a = _selectionAnchor;
-    final f = _selectionFocus;
-    if (a == null || f == null || col < 0) return false;
-    final top = a.row < f.row ? a.row : f.row;
-    final bottom = a.row < f.row ? f.row : a.row;
-    final left = a.col < f.col ? a.col : f.col;
-    final right = a.col < f.col ? f.col : a.col;
-    return row >= top && row <= bottom && col >= left && col <= right;
-  }
-
-  void _onCellPointerDown(_CellPos pos) {
-    if (pos.col < 0) return;
-    final extend =
-        HardwareKeyboard.instance.isShiftPressed && _selectionAnchor != null;
-    setState(() {
-      if (!extend) _selectionAnchor = pos;
-      _selectionFocus = pos;
-    });
-    // Don't steal focus from a cell that is being edited.
-    if (_editingCellKey == null) _gridFocusNode.requestFocus();
-  }
-
-  void _clearCellSelection() {
-    _selectionAnchor = null;
-    _selectionFocus = null;
-  }
-
-  KeyEventResult _onGridKeyEvent(FocusNode node, KeyEvent event) {
-    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
-      return KeyEventResult.ignored;
-    }
-    // While a cell's text field is open, keys belong to the editor.
-    if (_editingCellKey != null) return KeyEventResult.ignored;
-
-    final keyboard = HardwareKeyboard.instance;
-    final shortcut = keyboard.isControlPressed || keyboard.isMetaPressed;
-    final key = event.logicalKey;
-
-    if (shortcut && key == LogicalKeyboardKey.keyC) {
-      if (event is KeyDownEvent) _copySelection();
-      return KeyEventResult.handled;
-    }
-    if (shortcut && key == LogicalKeyboardKey.keyV) {
-      if (event is KeyDownEvent) _pasteFromClipboard();
-      return KeyEventResult.handled;
-    }
-    if (key == LogicalKeyboardKey.escape && _selectionFocus != null) {
-      setState(_clearCellSelection);
-      return KeyEventResult.handled;
-    }
-
-    final delta = switch (key) {
-      LogicalKeyboardKey.arrowUp => (row: -1, col: 0),
-      LogicalKeyboardKey.arrowDown => (row: 1, col: 0),
-      LogicalKeyboardKey.arrowLeft => (row: 0, col: -1),
-      LogicalKeyboardKey.arrowRight => (row: 0, col: 1),
-      _ => null,
-    };
-    if (delta == null) return KeyEventResult.ignored;
-    _moveSelection(delta.row, delta.col, extend: keyboard.isShiftPressed);
-    return KeyEventResult.handled;
-  }
-
-  /// Moves the active cell; with [extend] (Shift) the anchor stays put so the
-  /// selection grows or shrinks like Excel's Shift+Arrow.
-  void _moveSelection(int dRow, int dCol, {required bool extend}) {
-    if (_rows.isEmpty) return;
-    final current = _selectionFocus ?? (row: 0, col: 0);
-    final lastRow = _rows.length - 1;
-    final lastCol = _selectableColumnKeys.length - 1;
-    final next = (
-      row: (current.row + dRow).clamp(0, lastRow),
-      col: (current.col + dCol).clamp(0, lastCol),
-    );
-    setState(() {
-      if (!extend || _selectionAnchor == null) _selectionAnchor = next;
-      _selectionFocus = next;
-    });
-    // Arrowing onto the last loaded rows pulls in the next page, the same as
-    // scrolling there would.
-    if (next.row >= lastRow - 2) _loadMore();
-  }
-
-  /// The selected rectangle as (top, left, bottom, right), or null.
-  ({int top, int left, int bottom, int right})? get _selectionRect {
-    final a = _selectionAnchor;
-    final f = _selectionFocus;
-    if (a == null || f == null) return null;
-    return (
-      top: a.row < f.row ? a.row : f.row,
-      left: a.col < f.col ? a.col : f.col,
-      bottom: a.row < f.row ? f.row : a.row,
-      right: a.col < f.col ? f.col : a.col,
-    );
-  }
-
-  /// Text a cell copies as — what the grid shows (dates as "Aug-20").
-  String _copyText(Map<String, dynamic> row, String key) {
-    final value = key == 'sNo' ? row['sNo'] : _displayValue(row, key);
-    if (value == null) return '';
-    final text = value.toString().trim();
-    if (_dateColumnKeys.contains(key)) {
-      final d = DateTime.tryParse(text);
-      if (d != null) return monthDayLabel(d);
-    }
-    return text;
-  }
-
-  Future<void> _copySelection() async {
-    if (_selectedGridIds.isNotEmpty) {
-      final orderedEntries =
-          _rowsByDisplayIndex.entries
-              .where(
-                (entry) => _selectedGridIds.contains(
-                  entry.value['shotId']?.toString() ?? '',
-                ),
-              )
-              .toList()
-            ..sort((a, b) => a.key.compareTo(b.key));
-      final selectedRowsById = <String, Map<String, dynamic>>{
-        for (final entry in orderedEntries)
-          entry.value['shotId']?.toString() ?? '': entry.value,
-      };
-      for (final row in _rows) {
-        final shotId = row['shotId']?.toString() ?? '';
-        if (_selectedGridIds.contains(shotId)) {
-          selectedRowsById.putIfAbsent(shotId, () => row);
-        }
-      }
-      final selectedRows = selectedRowsById.values.toList(growable: false);
-      if (selectedRows.isEmpty) return;
-      final lines = selectedRows
-          .map(
-            (row) => _selectableColumnKeys
-                .map(
-                  (key) =>
-                      _copyText(row, key).replaceAll(RegExp(r'[\t\r\n]+'), ' '),
-                )
-                .join('\t'),
-          )
-          .join('\n');
-      await Clipboard.setData(ClipboardData(text: lines));
-      if (!mounted) return;
-      final count = selectedRows.length * _selectableColumnKeys.length;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Copied $count cell(s) from ${selectedRows.length} row(s).',
-          ),
-          duration: const Duration(seconds: 1),
-        ),
-      );
-      return;
-    }
-
-    final rect = _selectionRect;
-    if (rect == null) return;
-    final lines = <String>[];
-    for (var r = rect.top; r <= rect.bottom; r++) {
-      final row = _rowsByDisplayIndex[r];
-      if (row == null) continue;
-      final cells = <String>[];
-      for (var c = rect.left; c <= rect.right; c++) {
-        // Tabs/newlines inside a value would split it into extra cells.
-        cells.add(
-          _copyText(
-            row,
-            _selectableColumnKeys[c],
-          ).replaceAll(RegExp(r'[\t\r\n]+'), ' '),
-        );
-      }
-      lines.add(cells.join('\t'));
-    }
-    if (lines.isEmpty) return;
-    await Clipboard.setData(ClipboardData(text: lines.join('\n')));
-    if (!mounted) return;
-    final count = (rect.bottom - rect.top + 1) * (rect.right - rect.left + 1);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Copied $count cell(s).'),
-        duration: const Duration(seconds: 1),
+      SheetColumn(
+        key: 'month',
+        label: 'Month',
+        type: SheetColumnType.select,
+        width: 110,
+        options: _valueOptions('month'),
       ),
-    );
-  }
-
-  /// Converts pasted text to what the cell stores, or null to skip the cell
-  /// (a value that isn't a valid date/number would otherwise be saved as
-  /// NULL by the backend and silently wipe the cell).
-  String? _pasteValue(String key, String raw) {
-    final text = raw.trim();
-    if (text.isEmpty) return '';
-    if (_dateColumnKeys.contains(key)) {
-      if (RegExp(r'^\d{4}-\d{2}-\d{2}').hasMatch(text)) {
-        return DateTime.tryParse(text) == null ? null : text.substring(0, 10);
-      }
-      // "Aug-20", "20/08/2025"… — same rule the Excel import uses.
-      return excelEtaToIso(text);
-    }
-    if (_numericColumnKeys.contains(key)) {
-      final cleaned = text.replaceAll(',', '');
-      return num.tryParse(cleaned) == null ? null : cleaned;
-    }
-    return text;
-  }
-
-  Future<void> _pasteFromClipboard() async {
-    final rect = _selectionRect;
-    if (rect == null) return;
-    final data = await Clipboard.getData(Clipboard.kTextPlain);
-    final text = data?.text;
-    if (!mounted || text == null || text.isEmpty) return;
-
-    // Excel puts a trailing newline after the last row.
-    final lines = text.replaceAll('\r\n', '\n').split('\n');
-    if (lines.length > 1 && lines.last.isEmpty) lines.removeLast();
-    final matrix = lines.map((l) => l.split('\t')).toList();
-
-    // One copied value fills the whole selection (Excel behaviour); a block
-    // pastes once, starting at the selection's top-left cell.
-    final single = matrix.length == 1 && matrix.first.length == 1;
-    final height = single ? rect.bottom - rect.top + 1 : matrix.length;
-
-    var written = 0;
-    var skipped = 0;
-    setState(() {
-      for (var r = 0; r < height; r++) {
-        final row = _rowsByDisplayIndex[rect.top + r];
-        if (row == null) break; // past the loaded rows
-        final shotId = row['shotId']?.toString() ?? '';
-        if (shotId.isEmpty) continue;
-        final values = single ? null : matrix[r];
-        final width = single ? rect.right - rect.left + 1 : values!.length;
-        for (var c = 0; c < width; c++) {
-          final col = rect.left + c;
-          if (col >= _selectableColumnKeys.length) break;
-          final key = _selectableColumnKeys[col];
-          if (!_pasteableColumnKeys.contains(key)) {
-            skipped++;
-            continue;
-          }
-          final value = _pasteValue(key, single ? matrix[0][0] : values![c]);
-          if (value == null) {
-            skipped++;
-            continue;
-          }
-          _stageCellValue(shotId, key, value);
-          written++;
-        }
-      }
-    });
-
-    if (!mounted) return;
-    final note = skipped > 0
-        ? ' ($skipped skipped: read-only column or invalid value)'
-        : '';
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Pasted $written cell(s)$note. Click Sync to save.'),
+      date('shotsReceivedDate', 'Shots Received Date'),
+      const SheetColumn(
+        key: 'clientForRef',
+        label: 'Client for Ref',
+        width: 130,
+        bulkEditable: true,
       ),
-    );
+      SheetColumn(
+        key: 'client',
+        label: 'Client',
+        width: 120,
+        options: _valueOptions('client'),
+        bulkEditable: true,
+      ),
+      SheetColumn(
+        key: 'show',
+        label: 'Show',
+        width: 140,
+        options: _valueOptions('show'),
+        pinnedByDefault: true,
+        bulkEditable: true,
+      ),
+      date('wipEta', 'WIP ETA', late: true),
+      date('eta', 'ETA', late: true),
+      const SheetColumn(
+        key: 'shotCode',
+        label: 'Shot ID',
+        width: 150,
+        pinnedByDefault: true,
+      ),
+      const SheetColumn(
+        key: 'frames',
+        label: 'Frames',
+        type: SheetColumnType.integer,
+        width: 84,
+      ),
+      SheetColumn(
+        key: 'tasks',
+        label: 'Tasks',
+        type: SheetColumnType.select,
+        width: 110,
+        options: _valueOptions('tasks', _tasksFilterOptions()),
+        bulkEditable: true,
+      ),
+      SheetColumn(
+        key: 'reviewNotes',
+        label: 'Review Notes',
+        type: SheetColumnType.select,
+        width: 170,
+        options: _valueOptions('reviewNotes', _reviewNotesFilterOptions),
+        bulkEditable: true,
+      ),
+      SheetColumn(
+        key: 'status',
+        label: 'Status',
+        type: SheetColumnType.select,
+        width: 150,
+        options: _statusEditOptions(_rows),
+        styler: SheetStatusStyles.statusPill,
+        bulkEditable: true,
+      ),
+      date('deliveredOn', 'Delivered on'),
+      SheetColumn(
+        key: 'workStation',
+        label: 'Work station',
+        type: SheetColumnType.select,
+        width: 120,
+        options: _valueOptions('workStation', _workStationFilterOptions),
+        bulkEditable: true,
+      ),
+      decimal('shotMandays', 'Shot man-days'),
+      decimal('approvedClientMd', 'Approved Client MD'),
+      date('flEta', 'FL ETA', late: true),
+      decimal('flMandays', 'FL Man-days'),
+    ];
   }
 
   // ─── Main grid ────────────────────────────────────────────────────────────
   Widget _grid(BuildContext context) {
     if (_isLoading) {
-      return SizedBox(
-        width: SizeConfig.screenWidth(context),
-        height: SizeConfig.scaleHeight(context, 400),
-        child: const LoadingWidget(message: 'Loading production grid...'),
+      return const GridLoadingState(message: 'Loading production grid…');
+    }
+    if (_loadError != null && _rows.isEmpty) {
+      return GridEmptyState(
+        icon: Icons.cloud_off_outlined,
+        color: GridPalette.danger,
+        title: 'Couldn’t load the production grid',
+        message: _loadError!,
+        action: FilledButton.icon(
+          onPressed: () => _loadGrid(reset: true),
+          icon: const Icon(Icons.refresh, size: 18),
+          label: const Text('Try again'),
+        ),
       );
     }
-
-    if (_loadError != null) {
-      return EmptyStateWidget(
-        icon: Icons.error_outline,
-        title: 'Failed to load grid',
-        description: _loadError!,
-      );
-    }
-
-    if (_rows.isEmpty) {
-      return _activeFilterCount > 0
-          ? const EmptyStateWidget(
-              icon: Icons.filter_alt_off_outlined,
-              title: 'No matching rows',
-              description: 'No shots match the active filters.',
-            )
-          : const EmptyStateWidget(
-              icon: Icons.grid_on_outlined,
-              title: 'No production data',
-              description: 'No shots available for the production grid.',
-            );
-    }
-
-    return GlassContainer(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          // Keyboard target for Excel-style navigation / copy / paste
-          // (see [_onGridKeyEvent]). Focus is requested when a cell is
-          // clicked.
-          Focus(
-            focusNode: _gridFocusNode,
-            onKeyEvent: _onGridKeyEvent,
-            child: DynamicDataTable(
-              minColumnWidth: SizeConfig.scaleWidth(context, 40),
-              columnSpacing: SizeConfig.scaleWidth(context, 12),
-              dataRowMinHeight: MediaQuery.of(context).size.height * 28 / 768,
-              dataRowMaxHeight: MediaQuery.of(context).size.height * 32 / 768,
-              fields: _buildFields(context, _rows),
-              rows: _rows,
-              headerTextStyle: const TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.w600,
-              ),
-              cellTextStyle: const TextStyle(color: Colors.white),
-              onFilterChanged: _applyColumnFilter,
-              // Paging happens on the backend as the user scrolls, so the
-              // table renders every loaded row (0 = no local slicing).
-              rowsPerPage: 0,
-              showCellBorders: _showCellBorders,
-              useDataTable2: true,
-              // Sit flush against the container's green border (no gap).
-              padding: EdgeInsets.zero,
-            ),
-          ),
-          _loadMoreFooter(context),
-        ],
-      ),
-    );
-  }
-
-  /// Footer under the grid: a spinner while the next 15 rows load, a retry
-  /// on failure, and the loaded / total count.
-  Widget _loadMoreFooter(BuildContext context) {
-    final textStyle = Theme.of(context).textTheme.bodySmall
-        ?.copyWith(color: Colors.white70);
-    final Widget content;
-    if (_isLoadingMore) {
-      content = Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          SizeConfig.loadingIndicator(size: 14, stroke: 2),
-          SizedBox(width: SizeConfig.scaleWidth(context, 8)),
-          Text('Loading more rows…', style: textStyle),
-        ],
-      );
-    } else if (_loadMoreError != null) {
-      content = Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Flexible(
-            child: Text(
-              _loadMoreError!,
-              style: textStyle?.copyWith(color: Colors.redAccent),
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          TextButton(onPressed: _retryLoadMore, child: const Text('Retry')),
-        ],
-      );
-    } else {
-      content = Text(
-        _hasMore
-            ? 'Showing ${_rows.length} of $_totalRows rows — scroll for more'
-            : 'Showing all $_totalRows rows',
-        style: textStyle,
-      );
-    }
-    return Padding(
-      padding: EdgeInsets.symmetric(
-        vertical: SizeConfig.scaleHeight(context, 10),
-      ),
-      child: Center(child: content),
+    return SheetGrid(
+      controller: _sheet,
+      gridId: _gridId,
+      presence: _presence,
+      layoutStorageKey: 'production.$_userId',
+      userRole: _userRole,
+      showCellBorders: _showCellBorders,
+      showCheckboxes: true,
+      rowLabel: (row) {
+        final code = (row.values['shotCode'] ?? '').toString();
+        return code.isEmpty ? row.id : code;
+      },
+      emptyMessage: _activeFilterCount > 0
+          ? 'No shots match the active filters.'
+          : 'No shots in the production grid yet — import a file or add a row.',
     );
   }
 
@@ -2649,48 +2183,60 @@ class _ProductionManagementScreenState
   Widget build(BuildContext context) {
     // The parsing loader is drawn as an in-tree overlay (a Stack child) so
     // it never touches the navigator — see [_withParsingLoader].
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        Scaffold(
-          backgroundColor: Colors.transparent,
-          floatingActionButton: _importEnabled
-              ? FloatingActionButton.extended(
-                  backgroundColor: AppColors.brandGreen,
-                  // foregroundColor: Colors.white,
-                  onPressed: (_isSyncing || _isImporting)
-                      ? null
-                      : _openCreateMenu,
-                  icon: const Icon(Icons.add),
-                  label: const Text('Create'),
-                )
-              : null,
-          body: LayoutBuilder(
-            builder: (context, constraints) {
-              return SingleChildScrollView(
-                // Drives infinite scroll — see [_onScroll].
-                controller: _scrollController,
-                padding: EdgeInsets.only(
-                  bottom: SizeConfig.scaleHeight(context, 40),
-                ),
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+    return GridPageTheme(
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Scaffold(
+            backgroundColor: Colors.transparent,
+            body: LayoutBuilder(
+              builder: (context, constraints) {
+                // Header numbers and toolbar counts follow every grid change
+                // and the people online.
+                final content = ListenableBuilder(
+                  listenable: Listenable.merge([_sheet, ?_presence]),
+                  builder: (context, _) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      const SizedBox(height: 4),
+                      GridPageHeader(
+                        title: 'Production Management',
+                        icon: Icons.precision_manufacturing_outlined,
+                        subtitle: _autoSave
+                            ? 'Jan–Dec working grid · Auto-save is on'
+                            : 'Jan–Dec working grid · edits are saved when you Sync',
+                        stats: _headerStats(),
+                      ),
+                      const SizedBox(height: 14),
                       _toolbar(context),
-                      SizedBox(height: SizeConfig.scaleHeight(context, 20)),
-                      _grid(context),
+                      ActiveFilterBar(
+                        filters: _activeFilterChips(),
+                        onClearAll: _clearAllFilters,
+                        onEdit: () => _showFilterDialog(context),
+                      ),
+                      const SizedBox(height: 12),
+                      Expanded(child: _grid(context)),
                     ],
                   ),
-                ),
-              );
-            },
+                );
+                // The grid fills the page; on very short windows the page
+                // scrolls instead and the grid keeps a usable height.
+                if (constraints.maxHeight >= 560) {
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 16),
+                    child: content,
+                  );
+                }
+                return SingleChildScrollView(
+                  child: SizedBox(height: 700, child: content),
+                );
+              },
+            ),
           ),
-        ),
-        if (_showParsingOverlay && _parsingStatus != null)
-          _buildParsingOverlay(context, _parsingStatus!),
-      ],
+          if (_showParsingOverlay && _parsingStatus != null)
+            _buildParsingOverlay(context, _parsingStatus!),
+        ],
+      ),
     );
   }
 }

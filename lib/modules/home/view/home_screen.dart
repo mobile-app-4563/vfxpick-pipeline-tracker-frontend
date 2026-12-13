@@ -1,16 +1,28 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../../../core/constants/app_colors.dart';
 import '../../../core/models/domain_models.dart';
-import '../../../core/utils/size_config.dart';
 import '../../../shared/widgets/empty_state_widget.dart';
-import '../../../shared/widgets/glass_container.dart';
-import '../../../shared/widgets/gradient_box_border.dart';
 import '../../../shared/widgets/loading_widget.dart';
+import '../../../shared/widgets/module_ui.dart';
 import '../../auth/controller/auth_controller.dart';
 import '../controller/home_controller.dart';
 import '../controller/home_pickout_item.dart';
+
+/// Priority colours for pickouts (1 = critical … 4 = low), tuned for the dark
+/// page surface.
+Color _priorityColor(int rank) {
+  switch (rank) {
+    case 1:
+      return GridPalette.danger;
+    case 2:
+      return const Color(0xFFF97316);
+    case 3:
+      return GridPalette.warning;
+    default:
+      return GridPalette.info;
+  }
+}
 
 /// Home page with pickouts, department quick filter and analytics cards.
 class HomeScreen extends StatefulWidget {
@@ -33,21 +45,29 @@ class _HomeScreenState extends State<HomeScreen> {
     });
   }
 
+  String _greeting() {
+    final h = DateTime.now().hour;
+    if (h < 12) return 'Good morning';
+    if (h < 17) return 'Good afternoon';
+    return 'Good evening';
+  }
+
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final authController = context.read<AuthController>();
-    final userDepartment = authController.currentUser?.department ?? '';
-    final userRole = authController.currentUser?.role ?? '';
+    final user = authController.currentUser;
+    final userDepartment = user?.department ?? '';
+    final userRole = user?.role ?? '';
+    final firstName = (user?.name ?? '').trim().split(RegExp(r'\s+')).first;
 
     return Consumer<HomeController>(
       builder: (context, controller, child) {
-        // Every user gets the same home layout: pickouts shown as two
-        // separate lists (Production Pickouts + Project Pickouts) plus the
-        // InventActive shows card. The mandays chart has been removed.
+        // Every user gets the same home layout: pickouts shown as one merged
+        // list (Production + Project pickouts) plus the InventActive shows
+        // card. The mandays chart has been removed.
         final pickoutsCard = _AnimatedEntry(
           order: 0,
-          child: _buildPickoutsCard(controller, isDark),
+          child: _buildPickoutsCard(controller),
         );
 
         final inventCard = _AnimatedEntry(
@@ -60,91 +80,168 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         );
 
+        Future<void> refresh() => controller.fetchTodaysPickouts(
+          role: userRole,
+          department: userDepartment,
+        );
+        final busy =
+            controller.isLoading ||
+            controller.isProductionLoading ||
+            controller.isInventActiveLoading;
+
+        final scope = [
+          if (userDepartment.isNotEmpty) userDepartment,
+          if (userRole.isNotEmpty) userRole,
+          _todayLabel(),
+        ].join('  ·  ');
+
         return RefreshIndicator(
-          onRefresh: () => controller.fetchTodaysPickouts(
-            role: userRole,
-            department: userDepartment,
-          ),
-          child: ListView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 16)),
-            children: [
-              LayoutBuilder(
-                builder: (context, constraints) {
-                  final width = constraints.maxWidth;
-                  final isWide = width >= 1180;
+          onRefresh: refresh,
+          child: ModulePage(
+            header: GridPageHeader(
+              title: firstName.isEmpty
+                  ? _greeting()
+                  : '${_greeting()}, $firstName',
+              icon: Icons.space_dashboard_outlined,
+              subtitle: scope,
+              stats: _headerStats(controller),
+              trailing: [
+                GridButton(
+                  icon: Icons.refresh,
+                  label: 'Refresh',
+                  busy: busy,
+                  onPressed: refresh,
+                ),
+              ],
+            ),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final width = constraints.maxWidth;
+                final isWide = width >= 1180;
 
-                  if (isWide) {
-                    return SizedBox(
-                      height: MediaQuery.sizeOf(context).height * 0.8,
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Expanded(child: pickoutsCard),
-                          SizedBox(width: SizeConfig.scaleWidth(context, 16)),
-                          Expanded(child: inventCard),
-                        ],
-                      ),
-                    );
-                  }
-
-                  final cards = <Widget>[pickoutsCard, inventCard];
-                  final crossAxisCount = width >= 760 ? 2 : 1;
-
-                  return GridView.builder(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    itemCount: cards.length,
-                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                      crossAxisCount: crossAxisCount,
-                      crossAxisSpacing: SizeConfig.scaleWidth(context, 16),
-                      mainAxisSpacing: SizeConfig.scaleHeight(context, 16),
-                      mainAxisExtent: SizeConfig.scaleHeight(context, 390),
+                if (isWide) {
+                  return SizedBox(
+                    height: (MediaQuery.sizeOf(context).height * 0.72).clamp(
+                      460.0,
+                      900.0,
                     ),
-                    itemBuilder: (context, index) => cards[index],
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(child: pickoutsCard),
+                        const SizedBox(width: 16),
+                        Expanded(child: inventCard),
+                      ],
+                    ),
                   );
-                },
-              ),
-            ],
+                }
+
+                final cards = <Widget>[pickoutsCard, inventCard];
+                final crossAxisCount = width >= 760 ? 2 : 1;
+
+                return GridView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: cards.length,
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: crossAxisCount,
+                    crossAxisSpacing: 16,
+                    mainAxisSpacing: 16,
+                    mainAxisExtent: 460,
+                  ),
+                  itemBuilder: (context, index) => cards[index],
+                );
+              },
+            ),
           ),
         );
       },
     );
   }
 
-  Widget _buildPickoutsCard(HomeController controller, bool isDark) {
+  String _todayLabel() {
+    const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+    const months = [
+      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+    ];
+    final d = DateTime.now();
+    return '${days[d.weekday - 1]}, ${d.day} ${months[d.month - 1]}';
+  }
+
+  /// Live numbers for the page header.
+  List<GridStat> _headerStats(HomeController controller) {
+    if (controller.isLoading && controller.combinedPickouts.isEmpty) {
+      return const [];
+    }
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final tomorrow = today.add(const Duration(days: 1));
+    var dueToday = 0;
+    var dueTomorrow = 0;
+    var urgent = 0;
+    for (final item in controller.combinedPickouts) {
+      final isToday = _isSameDay(item.dueDate, today);
+      final isTomorrow = _isSameDay(item.dueDate, tomorrow);
+      if (isToday) dueToday++;
+      if (isTomorrow) dueTomorrow++;
+      if ((isToday || isTomorrow) && item.priorityRank <= 2) urgent++;
+    }
+    final shows = controller.inventActiveShowsByStatus.values.fold<int>(
+      0,
+      (sum, list) => sum + list.length,
+    );
+    return [
+      GridStat(
+        label: 'due today',
+        value: '$dueToday',
+        icon: Icons.today_outlined,
+        color: dueToday > 0 ? GridPalette.warning : GridPalette.muted,
+        highlight: dueToday > 0,
+      ),
+      GridStat(
+        label: 'due tomorrow',
+        value: '$dueTomorrow',
+        icon: Icons.event_outlined,
+        color: GridPalette.info,
+      ),
+      GridStat(
+        label: 'high priority',
+        value: '$urgent',
+        icon: Icons.priority_high,
+        color: urgent > 0 ? GridPalette.danger : GridPalette.muted,
+        highlight: urgent > 0,
+        tooltip: 'Critical or high priority pickouts due today / tomorrow',
+      ),
+      GridStat(
+        label: 'active shows',
+        value: '$shows',
+        icon: Icons.movie_filter_outlined,
+        color: GridPalette.accent,
+        tooltip: 'InventActive shows (Approved + Approved Internal)',
+      ),
+    ];
+  }
+
+  Widget _buildPickoutsCard(HomeController controller) {
     final isLoading = controller.isLoading || controller.isProductionLoading;
     final error = controller.errorMessage ?? controller.productionError;
 
-    return GlassContainer(
-      padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 16)),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            "Today's Pickouts",
-            style: TextStyle(
-              fontSize: SizeConfig.fontSize(context, 18),
-              fontWeight: FontWeight.bold,
-              color: isDark
-                  ? AppColors.darkTextPrimary
-                  : AppColors.lightTextPrimary,
-            ),
-          ),
-          SizedBox(height: SizeConfig.scaleHeight(context, 14)),
-          Expanded(
-            child: isLoading
-                ? const Center(child: LoadingWidget())
-                : error != null
-                ? EmptyStateWidget(
-                    title: "Error Loading Pickouts",
-                    description: error,
-                    icon: Icons.error_outline,
-                  )
-                : _buildCombinedPickouts(controller, isDark),
-          ),
-        ],
-      ),
+    return SectionCard(
+      title: "Today's Pickouts",
+      subtitle: 'Project and production shots due today and tomorrow',
+      icon: Icons.local_fire_department_outlined,
+      iconColor: GridPalette.warning,
+      expandChild: true,
+      child: isLoading
+          ? const Center(child: LoadingWidget())
+          : error != null
+          ? EmptyStateWidget(
+              title: "Error Loading Pickouts",
+              description: error,
+              icon: Icons.error_outline,
+            )
+          : _buildCombinedPickouts(controller),
     );
   }
 
@@ -153,7 +250,7 @@ class _HomeScreenState extends State<HomeScreen> {
   /// [HomeController.combinedPickouts]) and bucketed into Due Today / Due
   /// Tomorrow. Each tile shows the data the API returned for that shot from
   /// whichever module(s) reported it.
-  Widget _buildCombinedPickouts(HomeController controller, bool isDark) {
+  Widget _buildCombinedPickouts(HomeController controller) {
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     final tomorrow = today.add(const Duration(days: 1));
@@ -185,12 +282,13 @@ class _HomeScreenState extends State<HomeScreen> {
     return ListView(
       padding: EdgeInsets.zero,
       children: [
-        _sectionHeader('Due Today', isDark),
+        _sectionHeader('Due Today', dueToday.length, GridPalette.warning),
         if (dueToday.isEmpty)
           _compactEmpty('Nothing due today.', Icons.today)
         else
           ...dueToday,
-        _sectionHeader('Due Tomorrow', isDark),
+        const SizedBox(height: 6),
+        _sectionHeader('Due Tomorrow', dueTomorrow.length, GridPalette.info),
         if (dueTomorrow.isEmpty)
           _compactEmpty('Nothing due tomorrow.', Icons.event)
         else
@@ -208,46 +306,46 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   /// Compact section header inside the pickouts card.
-  Widget _sectionHeader(String title, bool isDark) {
+  Widget _sectionHeader(String title, int count, Color color) {
     return Padding(
-      padding: EdgeInsets.only(
-        top: SizeConfig.scaleHeight(context, 10),
-        bottom: SizeConfig.scaleHeight(context, 4),
-      ),
-      child: Text(
-        title,
-        style: TextStyle(
-          fontSize: SizeConfig.fontSize(context, 13),
-          fontWeight: FontWeight.w700,
-          color: isDark
-              ? AppColors.darkTextSecondary
-              : AppColors.lightTextSecondary,
-        ),
+      padding: const EdgeInsets.only(top: 4, bottom: 8),
+      child: Row(
+        children: [
+          Text(
+            title.toUpperCase(),
+            style: const TextStyle(
+              fontSize: 11.5,
+              letterSpacing: 0.6,
+              fontWeight: FontWeight.w700,
+              color: GridPalette.muted,
+            ),
+          ),
+          const SizedBox(width: 8),
+          StatusBadge(label: '$count', color: count > 0 ? color : GridPalette.faint),
+          const SizedBox(width: 10),
+          const Expanded(child: Divider()),
+        ],
       ),
     );
   }
 
   /// Compact inline empty message used inside the two pickout sections.
   Widget _compactEmpty(String message, IconData icon) {
-    return Padding(
-      padding: EdgeInsets.symmetric(
-        vertical: SizeConfig.scaleHeight(context, 16),
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: GridPalette.border),
       ),
       child: Row(
         children: [
-          Icon(
-            icon,
-            size: SizeConfig.iconSize(context, 18),
-            color: Colors.grey,
-          ),
-          SizedBox(width: SizeConfig.scaleWidth(context, 8)),
+          Icon(icon, size: 17, color: GridPalette.faint),
+          const SizedBox(width: 8),
           Expanded(
             child: Text(
               message,
-              style: TextStyle(
-                fontSize: SizeConfig.fontSize(context, 13),
-                color: Colors.grey,
-              ),
+              style: const TextStyle(fontSize: 13, color: GridPalette.muted),
             ),
           ),
         ],
@@ -256,7 +354,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-/// A single merged pickout card. Displays all the data the API returned for
+/// A single merged pickout row. Displays all the data the API returned for
 /// the shot — whichever module(s) it came from (project shots and/or the
 /// production grid row).
 class _CombinedPickoutTile extends StatelessWidget {
@@ -264,19 +362,6 @@ class _CombinedPickoutTile extends StatelessWidget {
   final VoidCallback? onTap;
 
   const _CombinedPickoutTile({required this.item, this.onTap});
-
-  Color _priorityColor() {
-    switch (item.priorityRank) {
-      case 1:
-        return AppColors.priorityCritical; // Red for critical
-      case 2:
-        return AppColors.priorityHigh; // Orange for high
-      case 3:
-        return AppColors.priorityMedium; // Amber for medium
-      default:
-        return AppColors.priorityLow; // Blue for low
-    }
-  }
 
   String _formatDate(DateTime? date) {
     if (date == null) return 'N/A';
@@ -287,176 +372,126 @@ class _CombinedPickoutTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final priorityColor = _priorityColor();
-    final textPrimary = isDark
-        ? AppColors.darkTextPrimary
-        : AppColors.lightTextPrimary;
-    final textSecondary = isDark
-        ? AppColors.darkTextSecondary
-        : AppColors.lightTextSecondary;
+    final priorityColor = _priorityColor(item.priorityRank);
 
     final metaChips = <Widget>[
-      if (item.hasProject) _chip(context, 'Project', AppColors.brandGreen),
+      if (item.hasProject)
+        const StatusBadge(label: 'Project', color: GridPalette.accent),
       if (item.hasProduction)
-        _chip(context, 'Production', AppColors.statusAssigned),
+        const StatusBadge(label: 'Production', color: GridPalette.info),
       if ((item.department ?? '').isNotEmpty)
-        _chip(context, item.department!, AppColors.priorityLow),
+        StatusBadge(label: item.department!, color: const Color(0xFF60A5FA)),
       if ((item.task ?? '').isNotEmpty)
-        _chip(context, item.task!, AppColors.statusReview),
+        StatusBadge(label: item.task!, color: const Color(0xFFA78BFA)),
       if ((item.status ?? '').isNotEmpty)
-        _chip(context, item.status!, AppColors.statusApproved),
+        StatusBadge(label: item.status!, color: const Color(0xFF10B981), dot: true),
     ];
 
-    return Card(
-      margin: SizeConfig.paddingSymmetric(context, horizontal: 16, vertical: 8),
-      elevation: 0,
-      color: isDark ? AppColors.darkCardFill : AppColors.lightCardFill,
-      shape: GradientBoxBorder(
-        gradient: AppColors.brandGradient,
-        width: SizeConfig.scaleWidth(context, 1),
-        borderRadius: BorderRadius.circular(SizeConfig.scaleWidth(context, 8)),
-      ),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(SizeConfig.scaleWidth(context, 8)),
-        child: Container(
-          padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 12)),
-          child: Row(
-            children: [
-              // Priority badge
-              Container(
-                width: SizeConfig.scaleWidth(context, 4),
-                height: SizeConfig.scaleHeight(context, 76),
-                decoration: BoxDecoration(
-                  color: priorityColor,
-                  borderRadius: BorderRadius.circular(
-                    SizeConfig.scaleWidth(context, 2),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Material(
+        color: GridPalette.surfaceRaised,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+          side: const BorderSide(color: GridPalette.border),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          hoverColor: GridPalette.surfaceHigh,
+          child: IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Priority accent
+                Container(width: 3, color: priorityColor),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        // Row 1: Shot code + Priority label
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                item.shotCode.isEmpty
+                                    ? (item.shot?.shot.shotCode ??
+                                          item.concern?.shotId ??
+                                          'Shot')
+                                    : item.shotCode,
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w700,
+                                  color: GridPalette.text,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            StatusBadge(
+                              label: item.priorityLabel,
+                              color: priorityColor,
+                              dot: true,
+                            ),
+                          ],
+                        ),
+                        // Row 2: Show name + module/department/task/status chips
+                        if (item.showName.isNotEmpty)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              item.showName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: GridPalette.muted,
+                              ),
+                            ),
+                          ),
+                        if (metaChips.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Wrap(spacing: 6, runSpacing: 6, children: metaChips),
+                        ],
+                        const SizedBox(height: 8),
+                        // Row 3: Priority reason + Due date
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                item.priorityReason,
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  color: GridPalette.faint,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const Icon(
+                              Icons.schedule,
+                              size: 13,
+                              color: GridPalette.faint,
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              'Due ${_formatDate(item.dueDate)}',
+                              style: const TextStyle(
+                                fontSize: 11.5,
+                                color: GridPalette.muted,
+                                fontFeatures: [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-              ),
-              SizeConfig.sizedBoxW(context, 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // Row 1: Shot code + Priority label
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            item.shotCode.isEmpty
-                                ? (item.shot?.shot.shotCode ??
-                                      item.concern?.shotId ??
-                                      'Shot')
-                                : item.shotCode,
-                            style: TextStyle(
-                              fontSize: SizeConfig.fontSize(context, 14),
-                              fontWeight: FontWeight.bold,
-                              color: textPrimary,
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        Container(
-                          padding: SizeConfig.paddingSymmetric(
-                            context,
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: priorityColor.withOpacity(0.15),
-                            borderRadius: BorderRadius.circular(
-                              SizeConfig.scaleWidth(context, 4),
-                            ),
-                            border: Border.all(
-                              color: priorityColor,
-                              width: SizeConfig.scaleWidth(context, 0.5),
-                            ),
-                          ),
-                          child: Text(
-                            item.priorityLabel,
-                            style: TextStyle(
-                              fontSize: SizeConfig.fontSize(context, 10),
-                              fontWeight: FontWeight.bold,
-                              color: priorityColor,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    SizedBox(height: SizeConfig.scaleHeight(context, 4)),
-                    // Row 2: Show name + module/department/task/status chips
-                    if (item.showName.isNotEmpty)
-                      Padding(
-                        padding: EdgeInsets.only(
-                          bottom: SizeConfig.scaleHeight(context, 4),
-                        ),
-                        child: Text(
-                          item.showName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: SizeConfig.fontSize(context, 12),
-                            color: textSecondary,
-                          ),
-                        ),
-                      ),
-                    if (metaChips.isNotEmpty)
-                      Wrap(
-                        spacing: SizeConfig.scaleWidth(context, 6),
-                        runSpacing: SizeConfig.scaleHeight(context, 4),
-                        children: metaChips,
-                      ),
-                    SizedBox(height: SizeConfig.scaleHeight(context, 4)),
-                    // Row 3: Priority reason + Due date
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            item.priorityReason,
-                            style: TextStyle(
-                              fontSize: SizeConfig.fontSize(context, 11),
-                              color: priorityColor,
-                              fontStyle: FontStyle.italic,
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                        Text(
-                          'Due: ${_formatDate(item.dueDate)}',
-                          style: TextStyle(
-                            fontSize: SizeConfig.fontSize(context, 10),
-                            color: textSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-      ),
-    );
-  }
-
-  Widget _chip(BuildContext context, String label, Color color) {
-    return Container(
-      padding: SizeConfig.paddingSymmetric(context, horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: color.withOpacity(0.12),
-        borderRadius: BorderRadius.circular(SizeConfig.scaleWidth(context, 3)),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          fontSize: SizeConfig.fontSize(context, 10),
-          fontWeight: FontWeight.w500,
-          color: color,
         ),
       ),
     );
@@ -487,13 +522,13 @@ class _AnimatedEntryState extends State<_AnimatedEntry> {
   @override
   Widget build(BuildContext context) {
     return AnimatedOpacity(
-      duration: const Duration(milliseconds: 420),
+      duration: const Duration(milliseconds: 320),
       curve: Curves.easeOut,
       opacity: _visible ? 1 : 0,
       child: AnimatedSlide(
-        duration: const Duration(milliseconds: 420),
+        duration: const Duration(milliseconds: 320),
         curve: Curves.easeOutCubic,
-        offset: _visible ? Offset.zero : const Offset(0, 0.06),
+        offset: _visible ? Offset.zero : const Offset(0, 0.03),
         child: widget.child,
       ),
     );
@@ -515,22 +550,9 @@ class _InventActiveShowsCard extends StatefulWidget {
   State<_InventActiveShowsCard> createState() => _InventActiveShowsCardState();
 }
 
-class _InventActiveShowsCardState extends State<_InventActiveShowsCard>
-    with SingleTickerProviderStateMixin {
-  late final TabController _tabController;
+class _InventActiveShowsCardState extends State<_InventActiveShowsCard> {
   static const _statuses = ['Approved', 'Approved Internal'];
-
-  @override
-  void initState() {
-    super.initState();
-    _tabController = TabController(length: _statuses.length, vsync: this);
-  }
-
-  @override
-  void dispose() {
-    _tabController.dispose();
-    super.dispose();
-  }
+  int _selected = 0;
 
   String _dateLabel(DateTime? value) {
     if (value == null) return '-';
@@ -541,221 +563,197 @@ class _InventActiveShowsCardState extends State<_InventActiveShowsCard>
 
   @override
   Widget build(BuildContext context) {
-    return GlassContainer(
-      padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 16)),
+    final Widget body;
+    if (widget.isLoading) {
+      body = const Center(child: LoadingWidget());
+    } else if (widget.errorMessage != null) {
+      body = EmptyStateWidget(
+        icon: Icons.error_outline,
+        title: 'Unable to load InventActive shows',
+        description: widget.errorMessage!,
+      );
+    } else {
+      body = _showList(_statuses[_selected]);
+    }
+
+    return SectionCard(
+      title: 'InventActive Shows',
+      subtitle: 'Approved shows and their open shots',
+      icon: Icons.movie_filter_outlined,
+      expandChild: true,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            'InventActive Shows',
-            style: TextStyle(
-              fontSize: SizeConfig.fontSize(context, 16),
-              fontWeight: FontWeight.bold,
+          Align(
+            alignment: Alignment.centerLeft,
+            child: SegmentTabs(
+              labels: _statuses,
+              selected: _selected,
+              counts: widget.isLoading
+                  ? null
+                  : [
+                      for (final s in _statuses)
+                        (widget.data[s] ?? const <InventActiveShow>[]).length,
+                    ],
+              onSelected: (i) => setState(() => _selected = i),
             ),
           ),
-          SizedBox(height: SizeConfig.scaleHeight(context, 12)),
-          TabBar(
-            controller: _tabController,
-            tabs: _statuses.map((s) => Tab(text: s)).toList(growable: false),
-            isScrollable: true,
-            labelColor: AppColors.brandGreen,
-            tabAlignment: TabAlignment.start,
-            unselectedLabelColor: Colors.grey,
-            indicatorColor: AppColors.brandGreen,
-            labelPadding: EdgeInsets.symmetric(
-              horizontal: SizeConfig.scaleWidth(context, 15),
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 0),
-            indicatorPadding: const EdgeInsets.symmetric(horizontal: 0),
-            indicatorSize: TabBarIndicatorSize.tab,
-          ),
-          SizedBox(height: SizeConfig.scaleHeight(context, 12)),
-          if (widget.isLoading)
-            const Expanded(child: Center(child: LoadingWidget()))
-          else if (widget.errorMessage != null)
-            Expanded(
-              child: EmptyStateWidget(
-                icon: Icons.error_outline,
-                title: 'Unable to load InventActive shows',
-                description: widget.errorMessage!,
-              ),
-            )
-          else
-            Expanded(
-              child: TabBarView(
-                controller: _tabController,
-                children: _statuses
-                    .map((status) {
-                      final items =
-                          widget.data[status] ?? const <InventActiveShow>[];
-                      if (items.isEmpty) {
-                        return const EmptyStateWidget(
-                          icon: Icons.layers_clear,
-                          title: 'No shows found',
-                          description:
-                              'No show data available for this project status.',
-                        );
-                      }
-
-                      return ListView.separated(
-                        itemCount: items.length,
-                        separatorBuilder: (_, _) => SizedBox(
-                          height: SizeConfig.scaleHeight(context, 8),
-                        ),
-                        itemBuilder: (context, index) {
-                          final show = items[index];
-                          return Container(
-                            decoration: BoxDecoration(
-                              borderRadius: BorderRadius.circular(
-                                SizeConfig.scaleWidth(context, 10),
-                              ),
-                              border: GradientBoxBorder(
-                                gradient: AppColors.brandGradient,
-                                width: 1,
-                              ),
-                            ),
-                            child: ExpansionTile(
-                              tilePadding: EdgeInsets.symmetric(
-                                horizontal: SizeConfig.scaleWidth(context, 12),
-                              ),
-                              childrenPadding: EdgeInsets.fromLTRB(
-                                SizeConfig.scaleWidth(context, 12),
-                                0,
-                                SizeConfig.scaleWidth(context, 12),
-                                SizeConfig.scaleHeight(context, 12),
-                              ),
-                              title: Text(
-                                show.showName,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                              subtitle: Text(
-                                '${show.clientName} • ${show.shotCount} shots • ${show.totalMandays.toStringAsFixed(1)} MD',
-                              ),
-                              children: [
-                                _DetailRow(
-                                  label: 'Client ID',
-                                  value: show.clientId,
-                                ),
-                                _DetailRow(
-                                  label: 'Show ID',
-                                  value: show.showId,
-                                ),
-                                _DetailRow(label: 'Status', value: show.status),
-                                _DetailRow(
-                                  label: 'Departments',
-                                  value: show.departments.join(', '),
-                                ),
-                                _DetailRow(
-                                  label: 'Due Window',
-                                  value:
-                                      '${_dateLabel(show.minDueDate)} to ${_dateLabel(show.maxDueDate)}',
-                                ),
-                                _DetailRow(
-                                  label: 'Last Updated',
-                                  value: _dateLabel(show.lastUpdatedAt),
-                                ),
-                                SizedBox(
-                                  height: SizeConfig.scaleHeight(context, 10),
-                                ),
-                                const Divider(height: 1),
-                                SizedBox(
-                                  height: SizeConfig.scaleHeight(context, 10),
-                                ),
-                                const Align(
-                                  alignment: Alignment.centerLeft,
-                                  child: Text(
-                                    'Shots',
-                                    style: TextStyle(
-                                      fontWeight: FontWeight.w700,
-                                    ),
-                                  ),
-                                ),
-                                SizedBox(
-                                  height: SizeConfig.scaleHeight(context, 6),
-                                ),
-                                if (show.shots.isEmpty)
-                                  const Align(
-                                    alignment: Alignment.centerLeft,
-                                    child: Text(
-                                      'No shot rows in this status.',
-                                      style: TextStyle(color: Colors.grey),
-                                    ),
-                                  )
-                                else
-                                  ...show.shots.map((shot) {
-                                    return Padding(
-                                      padding: EdgeInsets.all(
-                                        SizeConfig.scaleWidth(context, 8),
-                                      ),
-                                      child: Align(
-                                        alignment: Alignment.centerLeft,
-                                        child: Container(
-                                          width: double.infinity,
-                                          padding: EdgeInsets.all(
-                                            SizeConfig.scaleWidth(context, 10),
-                                          ),
-                                          decoration: BoxDecoration(
-                                            borderRadius: BorderRadius.circular(
-                                              SizeConfig.scaleWidth(context, 8),
-                                            ),
-                                            color: Colors.white.withValues(
-                                              alpha: 0.03,
-                                            ),
-                                            border: GradientBoxBorder(
-                                              gradient: AppColors.brandGradient,
-                                              width: 1,
-                                            ),
-                                          ),
-                                          child: Column(
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              Text(
-                                                shot.shotCode,
-                                                textAlign: TextAlign.start,
-                                                style: const TextStyle(
-                                                  fontWeight: FontWeight.w700,
-                                                ),
-                                              ),
-                                              SizedBox(
-                                                height: SizeConfig.scaleHeight(
-                                                  context,
-                                                  4,
-                                                ),
-                                              ),
-                                              Text(
-                                                '${shot.department} • ${shot.mandays.toStringAsFixed(1)} MD • Due ${_dateLabel(shot.dueDate)}',
-                                                textAlign: TextAlign.start,
-                                              ),
-                                              SizedBox(
-                                                height: SizeConfig.scaleHeight(
-                                                  context,
-                                                  2,
-                                                ),
-                                              ),
-                                              Text(
-                                                'Artist: ${shot.artistName?.isNotEmpty == true ? shot.artistName : '-'}',
-                                                textAlign: TextAlign.start,
-                                              ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                    );
-                                  }),
-                              ],
-                            ),
-                          );
-                        },
-                      );
-                    })
-                    .toList(growable: false),
-              ),
-            ),
+          const SizedBox(height: 12),
+          Expanded(child: body),
         ],
       ),
+    );
+  }
+
+  Widget _showList(String status) {
+    final items = widget.data[status] ?? const <InventActiveShow>[];
+    if (items.isEmpty) {
+      return const EmptyStateWidget(
+        icon: Icons.layers_clear,
+        title: 'No shows found',
+        description: 'No show data available for this project status.',
+      );
+    }
+
+    return ListView.separated(
+      itemCount: items.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 8),
+      itemBuilder: (context, index) {
+        final show = items[index];
+        return Container(
+          clipBehavior: Clip.antiAlias,
+          decoration: BoxDecoration(
+            color: GridPalette.surfaceRaised,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: GridPalette.border),
+          ),
+          child: ExpansionTile(
+            shape: const Border(),
+            collapsedShape: const Border(),
+            iconColor: GridPalette.accent,
+            collapsedIconColor: GridPalette.muted,
+            tilePadding: const EdgeInsets.symmetric(horizontal: 12),
+            childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+            title: Text(
+              show.showName,
+              style: const TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w700,
+                color: GridPalette.text,
+              ),
+            ),
+            subtitle: Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    show.clientName,
+                    style: const TextStyle(fontSize: 12, color: GridPalette.muted),
+                  ),
+                  StatusBadge(
+                    label: '${show.shotCount} shots',
+                    color: GridPalette.info,
+                  ),
+                  StatusBadge(
+                    label: '${show.totalMandays.toStringAsFixed(1)} MD',
+                    color: GridPalette.accent,
+                  ),
+                ],
+              ),
+            ),
+            children: [
+              _DetailRow(label: 'Client ID', value: show.clientId),
+              _DetailRow(label: 'Show ID', value: show.showId),
+              _DetailRow(label: 'Status', value: show.status),
+              _DetailRow(
+                label: 'Departments',
+                value: show.departments.join(', '),
+              ),
+              _DetailRow(
+                label: 'Due Window',
+                value:
+                    '${_dateLabel(show.minDueDate)} to ${_dateLabel(show.maxDueDate)}',
+              ),
+              _DetailRow(
+                label: 'Last Updated',
+                value: _dateLabel(show.lastUpdatedAt),
+              ),
+              const SizedBox(height: 10),
+              const Divider(height: 1),
+              const SizedBox(height: 10),
+              const Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'SHOTS',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    letterSpacing: 0.6,
+                    fontWeight: FontWeight.w700,
+                    color: GridPalette.muted,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 6),
+              if (show.shots.isEmpty)
+                const Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    'No shot rows in this status.',
+                    style: TextStyle(color: GridPalette.faint, fontSize: 12.5),
+                  ),
+                )
+              else
+                ...show.shots.map((shot) {
+                  return Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(top: 6),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(8),
+                      color: GridPalette.surfaceHigh.withValues(alpha: 0.6),
+                      border: Border.all(color: GridPalette.border),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          shot.shotCode,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: GridPalette.text,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '${shot.department} • ${shot.mandays.toStringAsFixed(1)} MD • Due ${_dateLabel(shot.dueDate)}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: GridPalette.muted,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'Artist: ${shot.artistName?.isNotEmpty == true ? shot.artistName : '-'}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: GridPalette.muted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+            ],
+          ),
+        );
+      },
     );
   }
 }
@@ -768,17 +766,23 @@ class _DetailRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: EdgeInsets.only(top: SizeConfig.scaleHeight(context, 8)),
+      padding: const EdgeInsets.only(top: 6),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SizedBox(
-            width: SizeConfig.scaleWidth(context, 110),
+            width: 110,
             child: Text(
               label,
-              style: const TextStyle(fontWeight: FontWeight.w600),
+              style: const TextStyle(fontSize: 12.5, color: GridPalette.faint),
             ),
           ),
-          Expanded(child: Text(value.isEmpty ? '-' : value)),
+          Expanded(
+            child: Text(
+              value.isEmpty ? '-' : value,
+              style: const TextStyle(fontSize: 12.5, color: GridPalette.text),
+            ),
+          ),
         ],
       ),
     );

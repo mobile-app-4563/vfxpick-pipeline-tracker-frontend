@@ -6,14 +6,11 @@ import 'package:file_saver/file_saver.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
-import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/utils/grid_filter_utils.dart';
 import '../../../core/utils/size_config.dart';
 import '../../../shared/widgets/dynamic_data_table.dart';
-import '../../../shared/widgets/empty_state_widget.dart';
-import '../../../shared/widgets/glass_container.dart';
-import '../../../shared/widgets/loading_widget.dart';
+import '../../../shared/widgets/module_ui.dart';
 import '../../auth/controller/auth_controller.dart';
 import '../controller/reports_controller.dart';
 
@@ -104,194 +101,177 @@ class _ReportsScreenState extends State<ReportsScreen> {
   @override
   Widget build(BuildContext context) {
     final controller = context.watch<ReportController>();
-    return Center(
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxWidth: SizeConfig.scaleWidth(context, 980),
+    return ModulePage(
+      header: GridPageHeader(
+        title: 'Reports',
+        icon: Icons.analytics_outlined,
+        subtitle: controller.isLoading
+            ? 'Loading…'
+            : '$_department  ·  ${_rangeLabel()}',
+        stats: controller.isLoading || controller.items.isEmpty
+            ? const []
+            : _headerStats(controller),
+      ),
+      toolbar: _toolbar(context, controller),
+      child: controller.isLoading
+          ? const SizedBox(
+              height: 420,
+              child: GridLoadingState(message: 'Loading report…'),
+            )
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (controller.items.isNotEmpty) ...[
+                  _mandaysChart(context, controller),
+                  const SizedBox(height: 16),
+                ],
+                _table(context, controller),
+              ],
+            ),
+    );
+  }
+
+  String _rangeLabel() {
+    if (_startDate == null && _endDate == null) return 'All dates';
+    final from = _startDate == null ? '…' : _fmt(_startDate!);
+    final to = _endDate == null ? '…' : _fmt(_endDate!);
+    return '$from – $to';
+  }
+
+  /// Live numbers for the page header.
+  List<GridStat> _headerStats(ReportController controller) {
+    final items = controller.items;
+    final totalMandays = items.fold<double>(0, (sum, r) => sum + r.mandays);
+    final uniqueShows = items.map((r) => r.show).toSet().length;
+    final uniqueShots = items.map((r) => r.shotId).toSet().length;
+    var completed = 0.0;
+    var inProgress = 0.0;
+    var withFeedback = 0;
+    for (final r in items) {
+      if (r.progress == 'Completed') completed += r.mandays;
+      if (r.progress == 'In Progress') inProgress += r.mandays;
+      if ((r.clientFeedback ?? '').trim().isNotEmpty) withFeedback++;
+    }
+    return [
+      GridStat(
+        label: 'rows',
+        value: '${items.length}',
+        icon: Icons.table_rows_outlined,
+      ),
+      GridStat(
+        label: uniqueShows == 1 ? 'show' : 'shows',
+        value: '$uniqueShows',
+        icon: Icons.movie_outlined,
+        color: GridPalette.info,
+        tooltip: '$uniqueShots distinct shot(s)',
+      ),
+      GridStat(
+        label: 'mandays',
+        value: totalMandays.toStringAsFixed(1),
+        icon: Icons.timer_outlined,
+        color: GridPalette.accent,
+        highlight: true,
+      ),
+      GridStat(
+        label: 'md completed',
+        value: completed.toStringAsFixed(1),
+        icon: Icons.check_circle_outline,
+        color: GridPalette.accent,
+      ),
+      GridStat(
+        label: 'md in progress',
+        value: inProgress.toStringAsFixed(1),
+        icon: Icons.play_circle_outline,
+        color: inProgress > 0 ? GridPalette.warning : GridPalette.muted,
+      ),
+      GridStat(
+        label: 'with feedback',
+        value: '$withFeedback',
+        icon: Icons.feedback_outlined,
+        tooltip: 'Rows that carry client feedback',
+      ),
+    ];
+  }
+
+  Widget _toolbar(BuildContext context, ReportController controller) {
+    final departmentIndex = _accessibleDepartments.indexOf(_department);
+    final hasRange = _startDate != null || _endDate != null;
+    return GridToolbar(
+      groups: [
+        // Placed directly in the toolbar (not a GridToolbarGroup) so its
+        // horizontal scroller gets a bounded width.
+        SegmentTabs(
+          labels: _accessibleDepartments,
+          selected: departmentIndex < 0 ? 0 : departmentIndex,
+          onSelected: (i) {
+            final v = _accessibleDepartments[i];
+            if (v == _department) return;
+            setState(() => _department = v);
+            _reload(controller);
+          },
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        GridToolbarGroup(
           children: [
-            _filters(context, controller),
-            SizedBox(height: SizeConfig.scaleHeight(context, 16)),
-            if (controller.isLoading)
-              const Expanded(child: LoadingWidget())
-            else
-              Expanded(
-                child: ListView(
-                  children: [
-                    _summary(context, controller),
-                    SizedBox(height: SizeConfig.scaleHeight(context, 16)),
-                    if (controller.items.isNotEmpty) ...[
-                      _mandaysChart(context, controller),
-                      SizedBox(height: SizeConfig.scaleHeight(context, 16)),
-                    ],
-                    _table(context, controller),
-                  ],
-                ),
+            GridButton(
+              icon: Icons.date_range_outlined,
+              label: _startDate == null ? 'Start Date' : _fmt(_startDate!),
+              kind: GridButtonKind.toggle,
+              selected: _startDate != null,
+              onPressed: () => _pickDate(isStart: true),
+            ),
+            GridButton(
+              icon: Icons.event_outlined,
+              label: _endDate == null ? 'End Date' : _fmt(_endDate!),
+              kind: GridButtonKind.toggle,
+              selected: _endDate != null,
+              onPressed: () => _pickDate(isStart: false),
+            ),
+            if (hasRange)
+              GridButton(
+                icon: Icons.close,
+                label: 'Clear Range',
+                onPressed: () {
+                  setState(() {
+                    _startDate = null;
+                    _endDate = null;
+                  });
+                  _reload(controller);
+                },
               ),
           ],
         ),
-      ),
-    );
-  }
-
-  Widget _filters(BuildContext context, ReportController controller) {
-    return GlassContainer(
-      padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 12)),
-      child: Wrap(
-        spacing: SizeConfig.scaleWidth(context, 12),
-        runSpacing: SizeConfig.scaleHeight(context, 12),
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          SizedBox(
-            width: SizeConfig.scaleWidth(context, 160),
-            child: DropdownButtonFormField<String>(
-              initialValue: _department,
-              decoration: const InputDecoration(labelText: 'Department'),
-              items: _accessibleDepartments
-                  .map((d) => DropdownMenuItem(value: d, child: Text(d)))
-                  .toList(),
-              onChanged: (v) {
-                if (v != null) {
-                  setState(() => _department = v);
-                  _reload(controller);
-                }
-              },
+        GridToolbarGroup(
+          children: [
+            GridButton(
+              icon: Icons.border_all,
+              label: 'Cell Borders',
+              kind: GridButtonKind.toggle,
+              selected: _showCellBorders,
+              onPressed: () =>
+                  setState(() => _showCellBorders = !_showCellBorders),
             ),
-          ),
-          SizedBox(
-            width: SizeConfig.scaleWidth(context, 180),
-            height: SizeConfig.scaleHeight(context, 35),
-            child: OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(
-                    SizeConfig.scaleWidth(context, 8),
-                  ),
-                ),
-              ),
-              onPressed: () => _pickDate(isStart: true),
-              icon: Icon(
-                Icons.date_range_outlined,
-                size: SizeConfig.iconSize(context, 18),
-              ),
-              label: Text(
-                _startDate == null ? 'Start Date' : _fmt(_startDate!),
-              ),
+            GridButton(
+              icon: Icons.download,
+              label: 'Export XLSX',
+              kind: GridButtonKind.primary,
+              busy: _exporting,
+              onPressed: _exporting ? null : _export,
             ),
-          ),
-          SizedBox(
-            width: SizeConfig.scaleWidth(context, 170),
-            child: OutlinedButton.icon(
-              onPressed: () => _pickDate(isStart: false),
-              icon: Icon(
-                Icons.event_outlined,
-                size: SizeConfig.iconSize(context, 18),
-              ),
-              label: Text(_endDate == null ? 'End Date' : _fmt(_endDate!)),
-            ),
-          ),
-          if (_startDate != null || _endDate != null)
-            TextButton(
-              onPressed: () {
-                setState(() {
-                  _startDate = null;
-                  _endDate = null;
-                });
-                _reload(controller);
-              },
-              child: const Text('Clear Range'),
-            ),
-          FilterChip(
-            selected: _showCellBorders,
-            onSelected: (value) => setState(() => _showCellBorders = value),
-            avatar: Icon(
-              Icons.border_all,
-              size: SizeConfig.iconSize(context, 18),
-              color: _showCellBorders ? AppColors.brandGreen : null,
-            ),
-            label: const Text('Cell Borders'),
-            showCheckmark: true,
-            selectedColor: AppColors.brandGreen.withValues(alpha: 0.12),
-            checkmarkColor: AppColors.brandGreen,
-            side: BorderSide(
-              color: _showCellBorders
-                  ? AppColors.brandGreen
-                  : Theme.of(context).colorScheme.outlineVariant,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _summary(BuildContext context, ReportController controller) {
-    final totalMandays = controller.items.fold<double>(
-      0,
-      (sum, r) => sum + r.mandays,
-    );
-    final uniqueShows = controller.items.map((r) => r.show).toSet().length;
-    return GlassContainer(
-      padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 16)),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  'Report Summary',
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold,
-                    fontSize: SizeConfig.fontSize(context, 16),
-                  ),
-                ),
-              ),
-              ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.brandGreen,
-                  foregroundColor: Colors.white,
-                ),
-                onPressed: _exporting ? null : _export,
-                icon: _exporting
-                    ? SizedBox(
-                        width: SizeConfig.scaleWidth(context, 16),
-                        height: SizeConfig.scaleHeight(context, 16),
-                        child: CircularProgressIndicator(
-                          strokeWidth: SizeConfig.scaleWidth(context, 2),
-                          color: Colors.white,
-                        ),
-                      )
-                    : Icon(
-                        Icons.download,
-                        size: SizeConfig.iconSize(context, 18),
-                      ),
-                label: const Text('Export XLSX'),
-              ),
-            ],
-          ),
-          SizedBox(height: SizeConfig.scaleHeight(context, 12)),
-          Wrap(
-            spacing: SizeConfig.scaleWidth(context, 24),
-            runSpacing: SizeConfig.scaleHeight(context, 10),
-            children: [
-              _stat(context, 'Rows', '${controller.items.length}'),
-              _stat(context, 'Shows', '$uniqueShows'),
-              _stat(context, 'Mandays', totalMandays.toStringAsFixed(1)),
-            ],
-          ),
-        ],
-      ),
+          ],
+        ),
+      ],
     );
   }
 
   Widget _table(BuildContext context, ReportController controller) {
     if (controller.items.isEmpty) {
-      return const EmptyStateWidget(
-        icon: Icons.analytics_outlined,
-        title: 'No report data',
-        description: 'No shots were delivered for the selected period.',
+      return const SizedBox(
+        height: 340,
+        child: GridEmptyState(
+          icon: Icons.analytics_outlined,
+          title: 'No report data',
+          message: 'No shots were delivered for the selected period.',
+        ),
       );
     }
 
@@ -323,12 +303,16 @@ class _ReportsScreenState extends State<ReportsScreen> {
         })
         .toList(growable: false);
 
-    return GlassContainer(
-      padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 8)),
+    return SectionCard(
+      title: 'Delivered shots',
+      subtitle: filteredRows.length == rows.length
+          ? '${rows.length} row(s)'
+          : '${filteredRows.length} of ${rows.length} row(s) shown',
+      icon: Icons.table_rows_outlined,
+      padding: const EdgeInsets.all(12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          SizedBox(height: SizeConfig.scaleHeight(context, 10)),
           DynamicDataTable(
             showDesktopFilterButton: true,
             showCellBorders: _showCellBorders,
@@ -449,9 +433,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
     if (byDate.isEmpty) return const SizedBox.shrink();
 
     final dates = byDate.keys.toList()..sort();
-    const completedColor = AppColors.brandGreen;
-    final inProgressColor = Colors.amber.shade700;
-    final remainingColor = Colors.blueGrey.shade400;
+    const completedColor = GridPalette.accent;
+    const inProgressColor = GridPalette.warning;
+    const remainingColor = GridPalette.faint;
 
     double maxY = 0;
     for (final bucket in byDate.values) {
@@ -476,35 +460,19 @@ class _ReportsScreenState extends State<ReportsScreen> {
           const SizedBox(width: 6),
           Text(
             label,
-            style: TextStyle(fontSize: SizeConfig.fontSize(context, 12)),
+            style: const TextStyle(fontSize: 12, color: GridPalette.muted),
           ),
         ],
       );
     }
 
-    return GlassContainer(
-      padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 14)),
+    return SectionCard(
+      title: 'Mandays by day',
+      subtitle: 'Completed / In Progress / Remaining',
+      icon: Icons.bar_chart,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Icon(
-                Icons.bar_chart,
-                color: AppColors.brandGreen,
-                size: SizeConfig.iconSize(context, 18),
-              ),
-              SizedBox(width: SizeConfig.scaleWidth(context, 8)),
-              Text(
-                'Mandays — Completed / In Progress / Remaining',
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  fontSize: SizeConfig.fontSize(context, 14),
-                ),
-              ),
-            ],
-          ),
-          SizedBox(height: SizeConfig.scaleHeight(context, 12)),
           Wrap(
             spacing: 16,
             runSpacing: 4,
@@ -597,16 +565,14 @@ class _ReportsScreenState extends State<ReportsScreen> {
                   show: true,
                   drawVerticalLine: false,
                   getDrawingHorizontalLine: (value) => FlLine(
-                    color: Theme.of(
-                      context,
-                    ).colorScheme.outlineVariant.withValues(alpha: 0.5),
+                    color: GridPalette.border,
                     strokeWidth: 1,
                   ),
                 ),
                 borderData: FlBorderData(show: false),
                 barTouchData: BarTouchData(
                   touchTooltipData: BarTouchTooltipData(
-                    getTooltipColor: (group) => Colors.black87,
+                    getTooltipColor: (group) => GridPalette.surfaceHigh,
                     getTooltipItem: (group, groupIndex, rod, rodIndex) {
                       final d = dates[group.x];
                       const labels = ['Completed', 'In Progress', 'Remaining'];
@@ -622,26 +588,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
           ),
         ],
       ),
-    );
-  }
-
-  Widget _stat(BuildContext context, String label, String value) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          value,
-          style: TextStyle(
-            color: AppColors.brandGreen,
-            fontWeight: FontWeight.bold,
-            fontSize: SizeConfig.fontSize(context, 20),
-          ),
-        ),
-        Text(
-          label,
-          style: TextStyle(fontSize: SizeConfig.fontSize(context, 12)),
-        ),
-      ],
     );
   }
 

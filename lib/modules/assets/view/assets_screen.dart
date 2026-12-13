@@ -1,14 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../../../core/constants/app_colors.dart';
 import '../../../core/models/domain_models.dart';
 import '../../../core/providers/access_provider.dart';
 import '../../../core/utils/size_config.dart';
 import '../../../core/services/asset_service.dart';
-import '../../../shared/widgets/empty_state_widget.dart';
-import '../../../shared/widgets/glass_container.dart';
-import '../../../shared/widgets/loading_widget.dart';
+import '../../../shared/widgets/module_ui.dart';
 import '../../auth/controller/auth_controller.dart';
 
 class AssetsScreen extends StatefulWidget {
@@ -70,40 +67,111 @@ class _AssetsScreenState extends State<AssetsScreen> {
     if (added == true) _load();
   }
 
+  /// Live numbers for the page header.
+  List<GridStat> _headerStats() {
+    final types = <String>{};
+    final shots = <String>{};
+    final weekAgo = DateTime.now().subtract(const Duration(days: 7));
+    var linked = 0;
+    var recent = 0;
+    for (final a in _assets) {
+      final t = (a.fileType ?? '').trim().toLowerCase();
+      if (t.isNotEmpty) types.add(t);
+      final s = (a.shotId ?? '').trim();
+      if (s.isNotEmpty) {
+        linked++;
+        shots.add(s);
+      }
+      if (a.createdAt != null && a.createdAt!.isAfter(weekAgo)) recent++;
+    }
+    return [
+      GridStat(
+        label: 'assets',
+        value: '${_assets.length}',
+        icon: Icons.folder_outlined,
+      ),
+      GridStat(
+        label: 'linked to shots',
+        value: '$linked',
+        icon: Icons.link,
+        color: GridPalette.info,
+        tooltip: '${shots.length} distinct shot(s)',
+      ),
+      GridStat(
+        label: 'unlinked',
+        value: '${_assets.length - linked}',
+        icon: Icons.link_off,
+        color: GridPalette.muted,
+      ),
+      GridStat(
+        label: types.length == 1 ? 'file type' : 'file types',
+        value: '${types.length}',
+        icon: Icons.category_outlined,
+      ),
+      GridStat(
+        label: 'added this week',
+        value: '$recent',
+        icon: Icons.fiber_new_outlined,
+        color: recent > 0 ? GridPalette.accent : GridPalette.muted,
+        highlight: recent > 0,
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      floatingActionButton: FloatingActionButton.extended(
-        backgroundColor: AppColors.brandGreen,
-        foregroundColor: Colors.white,
-        onPressed: _add,
-        icon: const Icon(Icons.add),
-        label: const Text('Add Asset'),
+    return ModulePage(
+      scrollable: false,
+      header: GridPageHeader(
+        title: 'Assets',
+        icon: Icons.folder_copy_outlined,
+        subtitle: _loading && _assets.isEmpty
+            ? 'Loading\u2026'
+            : 'Shared documents & supporting material',
+        stats: _assets.isEmpty ? const [] : _headerStats(),
       ),
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Text(
-            'Shared documents & supporting material',
-            style: TextStyle(fontWeight: FontWeight.bold),
+      toolbar: GridToolbar(
+        groups: [
+          GridToolbarGroup(
+            children: [
+              GridButton(
+                icon: Icons.add,
+                label: 'Add Asset',
+                kind: GridButtonKind.primary,
+                onPressed: _add,
+              ),
+            ],
           ),
-          SizedBox(height: SizeConfig.scaleHeight(context, 12)),
-          Expanded(child: _body()),
+          GridToolbarGroup(
+            children: [
+              GridButton(
+                icon: Icons.refresh,
+                label: 'Refresh',
+                busy: _loading,
+                onPressed: _loading ? null : _load,
+              ),
+            ],
+          ),
         ],
       ),
+      child: _body(),
     );
   }
 
   Widget _body() {
-    if (_loading) return const LoadingWidget();
+    if (_loading) return const GridLoadingState(message: 'Loading assets\u2026');
     if (_error != null && _assets.isEmpty) {
-      return EmptyStateWidget(
+      return GridEmptyState(
         icon: Icons.error_outline,
         title: 'Could not load assets',
-        description: _error!,
-        actionLabel: 'Retry',
-        onActionPressed: _load,
+        message: _error!,
+        color: GridPalette.danger,
+        action: GridButton(
+          icon: Icons.refresh,
+          label: 'Retry',
+          kind: GridButtonKind.primary,
+          onPressed: _load,
+        ),
       );
     }
     final user = context.read<AuthController>().currentUser;
@@ -111,54 +179,102 @@ class _AssetsScreenState extends State<AssetsScreen> {
         .watch<AccessProvider>()
         .deleteEnabledForDepartment(user?.department);
     if (_assets.isEmpty) {
-      return const EmptyStateWidget(
+      return GridEmptyState(
         icon: Icons.folder_outlined,
         title: 'No assets',
-        description: 'Add shared documents or reference material.',
+        message: 'Add shared documents or reference material.',
+        action: GridButton(
+          icon: Icons.add,
+          label: 'Add Asset',
+          kind: GridButtonKind.primary,
+          onPressed: _add,
+        ),
       );
     }
-    return RefreshIndicator(
-      onRefresh: _load,
-      child: ListView.separated(
-        itemCount: _assets.length,
-        separatorBuilder: (_, _) =>
-            SizedBox(height: SizeConfig.scaleHeight(context, 8)),
-        itemBuilder: (_, i) {
-          final a = _assets[i];
-          return GlassContainer(
-            padding: EdgeInsets.symmetric(
-              horizontal: SizeConfig.scaleWidth(context, 12),
-              vertical: SizeConfig.scaleHeight(context, 4),
+    return SectionCard(
+      title: 'Documents',
+      subtitle: '${_assets.length} file(s)',
+      icon: Icons.description_outlined,
+      expandChild: true,
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+      child: RefreshIndicator(
+        onRefresh: _load,
+        child: ListView.separated(
+          itemCount: _assets.length,
+          separatorBuilder: (_, _) =>
+              const Divider(height: 1, thickness: 1, color: GridPalette.border),
+          itemBuilder: (_, i) => _assetRow(_assets[i], deleteEnabled),
+        ),
+      ),
+    );
+  }
+
+  Widget _assetRow(AttachmentModel a, bool deleteEnabled) {
+    final type = (a.fileType ?? '').trim();
+    final shot = (a.shotId ?? '').trim();
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Row(
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: GridPalette.accent.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(8),
             ),
-            child: ListTile(
-              leading: const Icon(
-                Icons.insert_drive_file_outlined,
-                color: AppColors.brandGreen,
-              ),
-              title: Text(
-                a.fileName,
-                style: TextStyle(
-                  fontWeight: FontWeight.w600,
-                  fontSize: SizeConfig.fontSize(context, 13),
+            child: const Icon(
+              Icons.insert_drive_file_outlined,
+              size: 18,
+              color: GridPalette.accent,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  a.fileName,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: GridPalette.text,
+                  ),
                 ),
-              ),
-              subtitle: Text(
-                '${a.uploaderName ?? 'Unknown'}  \u2022  ${a.fileType ?? 'file'}'
-                '${a.shotId != null ? '  \u2022  ${a.shotId}' : ''}',
-                style: TextStyle(fontSize: SizeConfig.fontSize(context, 11)),
-              ),
-              trailing: deleteEnabled
-                  ? IconButton(
-                      icon: Icon(
-                        Icons.delete_outline,
-                        size: SizeConfig.iconSize(context, 18),
-                      ),
-                      onPressed: () => _delete(a),
-                    )
-                  : null,
+                const SizedBox(height: 2),
+                Text(
+                  'Uploaded by ${a.uploaderName ?? 'Unknown'}',
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12, color: GridPalette.muted),
+                ),
+              ],
             ),
-          );
-        },
+          ),
+          const SizedBox(width: 12),
+          StatusBadge(
+            label: type.isEmpty ? 'file' : type,
+            color: GridPalette.info,
+          ),
+          if (shot.isNotEmpty) ...[
+            const SizedBox(width: 6),
+            StatusBadge(label: shot, color: GridPalette.accent, icon: Icons.link),
+          ],
+          if (deleteEnabled) ...[
+            const SizedBox(width: 6),
+            IconButton(
+              tooltip: 'Delete',
+              icon: const Icon(
+                Icons.delete_outline,
+                size: 18,
+                color: GridPalette.muted,
+              ),
+              onPressed: () => _delete(a),
+            ),
+          ],
+        ],
       ),
     );
   }

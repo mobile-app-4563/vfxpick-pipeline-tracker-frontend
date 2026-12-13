@@ -10,9 +10,8 @@ import '../../../shared/widgets/custom_dropdown.dart';
 import '../../../shared/widgets/custom_text_field.dart';
 import '../../../shared/widgets/dynamic_data_table.dart';
 import '../../../shared/widgets/filter_icon.dart';
-import '../../../shared/widgets/empty_state_widget.dart';
 import '../../../shared/widgets/glass_container.dart';
-import '../../../shared/widgets/loading_widget.dart';
+import '../../../shared/widgets/module_ui.dart';
 import '../controller/feedback_controller.dart';
 import '../../../core/models/domain_models.dart';
 import '../../tasks/controller/tasks_controller.dart';
@@ -51,77 +50,163 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
     super.dispose();
   }
 
-  InputDecoration _inputDecoration(
-    BuildContext context, {
-    String? hintText,
-    String? labelText,
-    Widget? prefixIcon,
-  }) {
-    final baseBorder = OutlineInputBorder(
-      borderRadius: BorderRadius.circular(SizeConfig.scaleWidth(context, 6)),
-      borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.16)),
-    );
-
-    return InputDecoration(
-      hintText: hintText,
-      labelText: labelText,
-      prefixIcon: prefixIcon,
-      isDense: true,
-      contentPadding: EdgeInsets.symmetric(
-        vertical: SizeConfig.scaleHeight(context, 14),
-        horizontal: SizeConfig.scaleWidth(context, 14),
-      ),
-      filled: true,
-      fillColor: Colors.white.withValues(alpha: 0.04),
-      hintStyle: TextStyle(color: Colors.white.withValues(alpha: 0.72)),
-      labelStyle: TextStyle(color: Colors.white.withValues(alpha: 0.88)),
-      enabledBorder: baseBorder,
-      border: baseBorder,
-      focusedBorder: baseBorder.copyWith(
-        borderSide: BorderSide(
-          color: AppColors.brandGreen.withValues(alpha: 0.7),
-          width: SizeConfig.scaleWidth(context, 1.2),
-        ),
-      ),
-    );
-  }
+  /// Compact labelled decoration for the toolbar dropdowns; the rest of the
+  /// look comes from the page theme.
+  InputDecoration _toolbarDecoration(String label) => InputDecoration(
+    labelText: label,
+    floatingLabelBehavior: FloatingLabelBehavior.always,
+    contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+  );
 
   @override
   Widget build(BuildContext context) {
     final controller = context.watch<FeedbackController>();
+    final rows = _buildTableRows(controller.feedbackShots);
 
     return Scaffold(
       backgroundColor: Colors.transparent,
       body: RefreshIndicator(
         onRefresh: controller.loadFeedbacks,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Client feedback linked to project shot status',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                fontSize: SizeConfig.fontSize(context, 14),
+        child: ModulePage(
+          scrollable: false,
+          header: GridPageHeader(
+            title: 'Client Feedback',
+            icon: Icons.forum_outlined,
+            subtitle: controller.isLoading && controller.feedbackShots.isEmpty
+                ? 'Loading…'
+                : _scopeLabel(controller),
+            stats: controller.feedbackShots.isEmpty
+                ? const []
+                : _headerStats(controller.feedbackShots, rows.length),
+          ),
+          toolbar: _buildToolbar(context, controller),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              ActiveFilterBar(
+                filters: _activeFilters(),
+                onClearAll: _clearLocalFilters,
               ),
-            ),
-            SizedBox(height: SizeConfig.scaleHeight(context, 12)),
-            _buildFilters(context, controller),
-            SizedBox(height: SizeConfig.scaleHeight(context, 12)),
-            _buildLegend(context),
-            SizedBox(height: SizeConfig.scaleHeight(context, 12)),
-            Expanded(child: _buildBody(context, controller)),
-          ],
+              _buildLegend(),
+              const SizedBox(height: 10),
+              Expanded(child: _buildBody(context, controller, rows)),
+            ],
+          ),
         ),
-      ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: () => _showCreateFeedbackDialog(context, controller),
-        tooltip: 'Create new feedback',
-        child: const Icon(Icons.add),
       ),
     );
   }
 
-  Widget _buildFilters(BuildContext context, FeedbackController controller) {
+  String _scopeLabel(FeedbackController controller) {
+    final client = controller.clients
+        .where((c) => c.clientId == controller.selectedClientId)
+        .firstOrNull;
+    final show = controller.shows
+        .where((s) => s.showId == controller.selectedShowId)
+        .firstOrNull;
+    return [
+      controller.selectedDepartment ?? 'All departments',
+      client?.clientName ?? 'All clients',
+      show?.showName ?? 'All shows',
+      controller.selectedStatus ?? 'All statuses',
+    ].join('  ·  ');
+  }
+
+  /// Live numbers for the page header.
+  List<GridStat> _headerStats(List<ShotModel> shots, int shown) {
+    var awaiting = 0;
+    var hold = 0;
+    var approved = 0;
+    var noFeedback = 0;
+    for (final s in shots) {
+      final status = s.status.trim().toLowerCase();
+      if (status.contains('awaiting')) awaiting++;
+      if (status.contains('hold')) hold++;
+      if (status.startsWith('approved')) approved++;
+      if ((s.clientFeedback ?? '').trim().isEmpty) noFeedback++;
+    }
+    return [
+      GridStat(
+        label: shown == shots.length ? 'shots' : 'of ${shots.length} shown',
+        value: '$shown',
+        icon: Icons.movie_outlined,
+      ),
+      GridStat(
+        label: 'awaiting approval',
+        value: '$awaiting',
+        icon: Icons.hourglass_top,
+        color: awaiting > 0 ? GridPalette.warning : GridPalette.muted,
+        highlight: awaiting > 0,
+      ),
+      GridStat(
+        label: 'on hold',
+        value: '$hold',
+        icon: Icons.pause_circle_outline,
+        color: hold > 0 ? GridPalette.danger : GridPalette.muted,
+      ),
+      GridStat(
+        label: 'approved',
+        value: '$approved',
+        icon: Icons.verified_outlined,
+        color: GridPalette.accent,
+      ),
+      if (noFeedback > 0)
+        GridStat(
+          label: 'without notes',
+          value: '$noFeedback',
+          icon: Icons.speaker_notes_off_outlined,
+          color: GridPalette.info,
+          tooltip: 'Shots with no client feedback text yet',
+        ),
+    ];
+  }
+
+  List<ActiveFilter> _activeFilters() => [
+    if (_searchQuery.trim().isNotEmpty)
+      ActiveFilter(
+        label: 'Search',
+        value: _searchQuery.trim(),
+        onRemove: () => setState(() {
+          _searchController.clear();
+          _searchQuery = '';
+        }),
+      ),
+    if (_departmentFilter.isNotEmpty)
+      ActiveFilter(
+        label: 'Department',
+        value: _departmentFilter,
+        onRemove: () => setState(() => _departmentFilter = ''),
+      ),
+    if (_statusFilter.isNotEmpty)
+      ActiveFilter(
+        label: 'Status',
+        value: _statusFilter,
+        onRemove: () => setState(() => _statusFilter = ''),
+      ),
+    if (_supervisorStatusFilter.isNotEmpty)
+      ActiveFilter(
+        label: 'Supervisor status',
+        value: _supervisorStatusFilter,
+        onRemove: () => setState(() => _supervisorStatusFilter = ''),
+      ),
+    if (_artistStatusFilter.isNotEmpty)
+      ActiveFilter(
+        label: 'Artist status',
+        value: _artistStatusFilter,
+        onRemove: () => setState(() => _artistStatusFilter = ''),
+      ),
+  ];
+
+  void _clearLocalFilters() => setState(() {
+    _searchController.clear();
+    _searchQuery = '';
+    _departmentFilter = '';
+    _statusFilter = '';
+    _supervisorStatusFilter = '';
+    _artistStatusFilter = '';
+  });
+
+  Widget _buildToolbar(BuildContext context, FeedbackController controller) {
     final departmentItems = <String?>[null, ...controller.departments];
     final clientItems = <String?>[
       null,
@@ -130,168 +215,143 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
     final showItems = <String?>[null, ...controller.shows.map((s) => s.showId)];
     final statusItems = <String?>[null, ...AppConstants.shotStatuses];
 
-    return GlassContainer(
-      padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 12)),
-      child: Column(
-        children: [
-          Wrap(
-            spacing: SizeConfig.scaleWidth(context, 10),
-            runSpacing: SizeConfig.scaleHeight(context, 10),
-            children: [
-              SizedBox(
-                width: SizeConfig.scaleWidth(context, 180),
-                child: DropdownButtonFormField<String?>(
-                  value: controller.selectedDepartment,
-                  decoration: _inputDecoration(
-                    context,
-                    labelText: 'Department',
-                  ),
-                  items: departmentItems
-                      .map(
-                        (d) => DropdownMenuItem<String?>(
-                          value: d,
-                          child: Text(d ?? 'All Departments'),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (value) async {
-                    controller.selectDepartment(value);
-                    await controller.loadFeedbacks();
-                  },
+    Widget dropdown({
+      required String label,
+      required String? value,
+      required List<String?> items,
+      required String Function(String?) itemLabel,
+      required ValueChanged<String?> onChanged,
+      double width = 170,
+    }) {
+      return SizedBox(
+        width: width,
+        child: DropdownButtonFormField<String?>(
+          value: value,
+          isExpanded: true,
+          isDense: true,
+          decoration: _toolbarDecoration(label),
+          style: const TextStyle(fontSize: 13, color: GridPalette.text),
+          items: items
+              .map(
+                (v) => DropdownMenuItem<String?>(
+                  value: v,
+                  child: Text(itemLabel(v), overflow: TextOverflow.ellipsis),
                 ),
-              ),
-              SizedBox(
-                width: SizeConfig.scaleWidth(context, 180),
-                child: DropdownButtonFormField<String?>(
-                  value: controller.selectedClientId,
-                  decoration: _inputDecoration(context, labelText: 'Client'),
-                  items: clientItems
-                      .map(
-                        (id) => DropdownMenuItem<String?>(
-                          value: id,
-                          child: Text(
-                            id == null
-                                ? 'All Clients'
-                                : controller.clients
-                                      .firstWhere((c) => c.clientId == id)
-                                      .clientName,
-                          ),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (value) async {
-                    await controller.selectClient(value);
-                    await controller.loadFeedbacks();
-                  },
-                ),
-              ),
-              SizedBox(
-                width: SizeConfig.scaleWidth(context, 180),
-                child: DropdownButtonFormField<String?>(
-                  value: controller.selectedShowId,
-                  decoration: _inputDecoration(context, labelText: 'Show'),
-                  items: showItems
-                      .map(
-                        (id) => DropdownMenuItem<String?>(
-                          value: id,
-                          child: Text(
-                            id == null
-                                ? 'All Shows'
-                                : controller.shows
-                                      .firstWhere((s) => s.showId == id)
-                                      .showName,
-                          ),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (value) async {
-                    controller.selectShow(value);
-                    await controller.loadFeedbacks();
-                  },
-                ),
-              ),
-              SizedBox(
-                width: SizeConfig.scaleWidth(context, 190),
-                child: DropdownButtonFormField<String?>(
-                  value: controller.selectedStatus,
-                  decoration: _inputDecoration(
-                    context,
-                    labelText: 'Shot Status',
-                  ),
-                  items: statusItems
-                      .map(
-                        (status) => DropdownMenuItem<String?>(
-                          value: status,
-                          child: Text(status ?? 'All Status'),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: (value) async {
-                    controller.selectStatus(value);
-                    await controller.loadFeedbacks();
-                  },
-                ),
-              ),
-              SizedBox(
-                width: SizeConfig.scaleWidth(context, 250),
-                child: TextField(
-                  controller: _searchController,
-                  decoration: _inputDecoration(
-                    context,
-                    hintText: 'Search shot / show / client / feedback',
-                    prefixIcon: Icon(
-                      Icons.search,
-                      size: SizeConfig.iconSize(context, 18),
-                    ),
-                  ),
-                  onChanged: (value) {
-                    setState(() => _searchQuery = value);
-                  },
-                ),
-              ),
-              FilterChip(
-                selected: _showCellBorders,
-                onSelected: (value) => setState(() => _showCellBorders = value),
-                avatar: Icon(
-                  Icons.border_all,
-                  size: SizeConfig.iconSize(context, 18),
-                  color: _showCellBorders ? AppColors.brandGreen : null,
-                ),
-                label: const Text('Cell Borders'),
-                showCheckmark: true,
-                selectedColor: AppColors.brandGreen.withValues(alpha: 0.12),
-                checkmarkColor: AppColors.brandGreen,
-                side: BorderSide(
-                  color: _showCellBorders
-                      ? AppColors.brandGreen
-                      : Theme.of(context).colorScheme.outlineVariant,
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
+              )
+              .toList(),
+          onChanged: onChanged,
+        ),
+      );
+    }
+
+    return GridToolbar(
+      groups: [
+        GridToolbarGroup(
+          children: [
+            GridButton(
+              icon: Icons.add,
+              label: 'New feedback',
+              kind: GridButtonKind.primary,
+              onPressed: () => _showCreateFeedbackDialog(context, controller),
+              tooltip: 'Create new feedback',
+            ),
+            GridButton(
+              icon: Icons.refresh,
+              label: 'Refresh',
+              busy: controller.isLoading && controller.feedbackShots.isNotEmpty,
+              onPressed: controller.loadFeedbacks,
+            ),
+          ],
+        ),
+        GridToolbarGroup(
+          children: [
+            dropdown(
+              label: 'Department',
+              value: controller.selectedDepartment,
+              items: departmentItems,
+              itemLabel: (d) => d ?? 'All Departments',
+              onChanged: (value) async {
+                controller.selectDepartment(value);
+                await controller.loadFeedbacks();
+              },
+            ),
+            dropdown(
+              label: 'Client',
+              value: controller.selectedClientId,
+              items: clientItems,
+              itemLabel: (id) => id == null
+                  ? 'All Clients'
+                  : controller.clients
+                        .firstWhere((c) => c.clientId == id)
+                        .clientName,
+              onChanged: (value) async {
+                await controller.selectClient(value);
+                await controller.loadFeedbacks();
+              },
+            ),
+          ],
+        ),
+        GridToolbarGroup(
+          children: [
+            dropdown(
+              label: 'Show',
+              value: controller.selectedShowId,
+              items: showItems,
+              itemLabel: (id) => id == null
+                  ? 'All Shows'
+                  : controller.shows.firstWhere((s) => s.showId == id).showName,
+              onChanged: (value) async {
+                controller.selectShow(value);
+                await controller.loadFeedbacks();
+              },
+            ),
+            dropdown(
+              label: 'Shot Status',
+              value: controller.selectedStatus,
+              items: statusItems,
+              itemLabel: (s) => s ?? 'All Status',
+              onChanged: (value) async {
+                controller.selectStatus(value);
+                await controller.loadFeedbacks();
+              },
+            ),
+          ],
+        ),
+        GridToolbarGroup(
+          children: [
+            ToolbarSearchField(
+              controller: _searchController,
+              hint: 'Search shot / show / client / feedback',
+              width: 280,
+              onChanged: (value) {
+                setState(() => _searchQuery = value);
+              },
+            ),
+            GridButton(
+              icon: Icons.border_all,
+              label: 'Cell borders',
+              kind: GridButtonKind.toggle,
+              selected: _showCellBorders,
+              onPressed: () =>
+                  setState(() => _showCellBorders = !_showCellBorders),
+            ),
+          ],
+        ),
+      ],
     );
   }
 
-  Widget _buildLegend(BuildContext context) {
-    return GlassContainer(
-      padding: EdgeInsets.symmetric(
-        horizontal: SizeConfig.scaleWidth(context, 12),
-        vertical: SizeConfig.scaleHeight(context, 10),
-      ),
+  Widget _buildLegend() {
+    return const Padding(
+      padding: EdgeInsets.only(top: 10),
       child: Row(
         children: [
-          Icon(
-            Icons.info_outline,
-            size: SizeConfig.iconSize(context, 16),
-            color: AppColors.statusInProgress.withValues(alpha: 0.9),
-          ),
-          SizedBox(width: SizeConfig.scaleWidth(context, 8)),
+          Icon(Icons.info_outline, size: 15, color: GridPalette.warning),
+          SizedBox(width: 8),
           Expanded(
             child: Text(
               'Updating shot status from this module notifies the concerned team automatically.',
-              style: TextStyle(fontSize: SizeConfig.fontSize(context, 12)),
+              style: TextStyle(fontSize: 12, color: GridPalette.muted),
             ),
           ),
         ],
@@ -299,25 +359,34 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
     );
   }
 
-  Widget _buildBody(BuildContext context, FeedbackController controller) {
+  Widget _buildBody(
+    BuildContext context,
+    FeedbackController controller,
+    List<Map<String, dynamic>> rows,
+  ) {
     if (controller.isLoading && controller.feedbackShots.isEmpty) {
-      return const LoadingWidget(message: 'Loading client feedback...');
+      return const GridLoadingState(message: 'Loading client feedback…');
     }
 
     if (controller.error != null && controller.feedbackShots.isEmpty) {
-      return EmptyStateWidget(
+      return GridEmptyState(
         icon: Icons.error_outline,
         title: 'Unable to load feedback',
-        description: controller.error!,
+        message: controller.error!,
+        color: GridPalette.danger,
+        action: GridButton(
+          icon: Icons.refresh,
+          label: 'Retry',
+          onPressed: controller.loadFeedbacks,
+        ),
       );
     }
 
-    final rows = _buildTableRows(controller.feedbackShots);
     if (rows.isEmpty) {
-      return const EmptyStateWidget(
+      return const GridEmptyState(
         icon: Icons.forum_outlined,
         title: 'No client feedback found',
-        description: 'Try changing filters to find feedback entries.',
+        message: 'Try changing filters to find feedback entries.',
       );
     }
 
@@ -387,25 +456,12 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
             ),
             builder: (context, value, row, rowIndex) {
               final status = (value ?? '—').toString();
-              final color = _statusColor(status);
-              return Container(
-                padding: EdgeInsets.symmetric(
-                  horizontal: SizeConfig.scaleWidth(context, 8),
-                  vertical: SizeConfig.scaleHeight(context, 4),
-                ),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(
-                    SizeConfig.scaleWidth(context, 100),
-                  ),
-                  color: color.withValues(alpha: 0.15),
-                ),
-                child: Text(
-                  status,
-                  style: TextStyle(
-                    fontSize: SizeConfig.fontSize(context, 11),
-                    fontWeight: FontWeight.w600,
-                    color: color,
-                  ),
+              return Align(
+                alignment: Alignment.centerLeft,
+                child: StatusBadge(
+                  label: status,
+                  color: _statusColor(status),
+                  dot: true,
                 ),
               );
             },
@@ -602,13 +658,13 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
     switch (status) {
       case 'Approved':
       case 'Approved Internal':
-        return AppColors.statusApproved;
+        return GridPalette.accent;
       case 'Awaiting Approval':
-        return AppColors.statusInProgress;
+        return GridPalette.warning;
       case 'Hold':
-        return AppColors.priorityHigh;
+        return GridPalette.danger;
       default:
-        return AppColors.statusPending;
+        return GridPalette.muted;
     }
   }
 
@@ -659,10 +715,6 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
               child: const Text('Cancel'),
             ),
             ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.brandGreen,
-                foregroundColor: Colors.white,
-              ),
               onPressed: () => Navigator.pop(dialogContext, true),
               child: const Text('Save'),
             ),

@@ -6,6 +6,7 @@ import '../../core/constants/app_constants.dart';
 import '../../core/utils/size_config.dart';
 import 'dark_grid.dart';
 import 'filter_icon.dart';
+import 'sheet_grid/grid_page_chrome.dart';
 import 'sortable_header.dart';
 
 typedef DynamicFieldBuilder = Widget Function(
@@ -441,7 +442,6 @@ class _DynamicDataTableState extends State<DynamicDataTable> {
     List<Map<String, dynamic>> tableRows,
   ) {
     const rowHeight = 56.0;
-    final scheme = Theme.of(context).colorScheme;
     final widths = tableFields
         .map((field) => field.width ?? widget.minColumnWidth)
         .toList(growable: false);
@@ -460,10 +460,16 @@ class _DynamicDataTableState extends State<DynamicDataTable> {
           dataRowHeight: rowHeight,
           columnSpacing: widget.columnSpacing,
           horizontalMargin: 8,
-          fixedColumnsColor: Colors.white,
+          fixedColumnsColor: GridPalette.surface,
+          headingRowColor: const WidgetStatePropertyAll(GridPalette.surfaceRaised),
           showCheckboxColumn: false,
-          border: TableBorder.all(
-            color: scheme.outlineVariant.withValues(alpha: 0.45),
+          border: const TableBorder(
+            top: BorderSide(color: GridPalette.border),
+            bottom: BorderSide(color: GridPalette.border),
+            left: BorderSide(color: GridPalette.border),
+            right: BorderSide(color: GridPalette.border),
+            horizontalInside: BorderSide(color: GridPalette.border),
+            verticalInside: BorderSide(color: Color(0x0DFFFFFF)),
           ),
           columns: tableFields
               .map((field) {
@@ -590,7 +596,7 @@ class _DynamicDataTableState extends State<DynamicDataTable> {
     };
 
     final headerRow = TableRow(
-      decoration: const BoxDecoration(color: Colors.transparent),
+      decoration: const BoxDecoration(color: GridPalette.surfaceRaised),
       children: [
         for (final field in tableFields)
           Padding(
@@ -621,7 +627,9 @@ class _DynamicDataTableState extends State<DynamicDataTable> {
     final dataRows = <TableRow>[
       for (var index = 0; index < tableRows.length; index++)
         TableRow(
-          decoration: const BoxDecoration(color: Colors.transparent),
+          decoration: BoxDecoration(
+            color: index.isOdd ? const Color(0x08FFFFFF) : Colors.transparent,
+          ),
           children: [
             for (final field in tableFields)
               _buildFitToWidthCell(
@@ -638,17 +646,13 @@ class _DynamicDataTableState extends State<DynamicDataTable> {
     return Table(
       columnWidths: columnWidths,
       defaultVerticalAlignment: TableCellVerticalAlignment.middle,
-      border: TableBorder(
-        top: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.4)),
-        bottom: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.4)),
-        left: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.4)),
-        right: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.4)),
-        horizontalInside: BorderSide(
-          color: scheme.outlineVariant.withValues(alpha: 0.4),
-        ),
-        verticalInside: BorderSide(
-          color: scheme.outlineVariant.withValues(alpha: 0.4),
-        ),
+      border: const TableBorder(
+        top: BorderSide(color: GridPalette.border),
+        bottom: BorderSide(color: GridPalette.border),
+        left: BorderSide(color: GridPalette.border),
+        right: BorderSide(color: GridPalette.border),
+        horizontalInside: BorderSide(color: GridPalette.border),
+        verticalInside: BorderSide(color: Color(0x0DFFFFFF)),
       ),
       children: [headerRow, ...dataRows],
     );
@@ -724,7 +728,7 @@ class _DynamicDataTableState extends State<DynamicDataTable> {
     bool enableSwipe = true,
   }) {
     final scheme = Theme.of(context).colorScheme;
-    final borderColor = scheme.outlineVariant.withValues(alpha: 0.45);
+    const borderColor = GridPalette.border;
     final headerStyle =
         widget.headerTextStyle ??
         TextStyle(
@@ -752,7 +756,7 @@ class _DynamicDataTableState extends State<DynamicDataTable> {
     };
 
     final headerRow = TableRow(
-      decoration: const BoxDecoration(color: Colors.transparent),
+      decoration: const BoxDecoration(color: GridPalette.surfaceRaised),
       children: [
         for (final field in tableFields)
           Padding(
@@ -783,7 +787,9 @@ class _DynamicDataTableState extends State<DynamicDataTable> {
     final dataRows = <TableRow>[
       for (var index = 0; index < tableRows.length; index++)
         TableRow(
-          decoration: const BoxDecoration(color: Colors.transparent),
+          decoration: BoxDecoration(
+            color: index.isOdd ? const Color(0x08FFFFFF) : Colors.transparent,
+          ),
           children: [
             for (final field in tableFields)
               _buildFitToWidthCell(
@@ -813,7 +819,7 @@ class _DynamicDataTableState extends State<DynamicDataTable> {
           left: BorderSide(color: borderColor),
           right: BorderSide(color: borderColor),
           horizontalInside: BorderSide(color: borderColor),
-          verticalInside: BorderSide(color: borderColor),
+          verticalInside: const BorderSide(color: Color(0x0DFFFFFF)),
         ),
         children: [headerRow, ...dataRows],
       ),

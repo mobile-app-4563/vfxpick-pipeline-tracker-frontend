@@ -1,11 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../../../core/constants/app_colors.dart';
 import '../../../core/providers/access_provider.dart';
 import '../../../core/utils/size_config.dart';
 import '../../../shared/widgets/empty_state_widget.dart';
-import '../../../shared/widgets/glass_container.dart';
+import '../../../shared/widgets/module_ui.dart';
 import '../../../shared/widgets/sortable_header.dart';
 import '../../../shared/widgets/dark_grid.dart';
 import '../../auth/controller/auth_controller.dart';
@@ -126,128 +125,146 @@ class _AccessProviderScreenState extends State<AccessProviderScreen> {
         .toList(growable: false);
     final sortedRows = _sortedPermissionRows(rows, roles, departments, access);
 
-    return Padding(
-      padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 12)),
-      child: GlassContainer(
-        padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 16)),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _matrixHeader(
-              context,
-              access,
-              routes.length,
-              roles.length,
-              departments.length,
-            ),
-            SizedBox(height: SizeConfig.scaleHeight(context, 12)),
-            Expanded(
-              child: rows.isEmpty
-                  ? const EmptyStateWidget(
-                      icon: Icons.rule_folder_outlined,
-                      title: 'No routes configured',
-                      description: 'Menu routes are unavailable right now.',
-                    )
-                  : _permissionTable(
-                      context,
-                      access,
-                      roles,
-                      departments,
-                      sortedRows,
-                    ),
-            ),
-          ],
-        ),
+    final page = ModulePage(
+      scrollable: false,
+      header: GridPageHeader(
+        title: 'Permission Matrix',
+        icon: Icons.admin_panel_settings_outlined,
+        subtitle:
+            '${routes.length} menus × ${roles.length} roles + '
+            '${departments.length} departments',
+        stats: _headerStats(access, routes.length, roles, departments),
       ),
+      toolbar: _toolbar(context, access),
+      child: rows.isEmpty
+          ? const GridEmptyState(
+              icon: Icons.rule_folder_outlined,
+              title: 'No routes configured',
+              message: 'Menu routes are unavailable right now.',
+            )
+          : SectionCard(
+              padding: EdgeInsets.zero,
+              expandChild: true,
+              child: _permissionTable(
+                context,
+                access,
+                roles,
+                departments,
+                sortedRows,
+              ),
+            ),
+    );
+    // The matrix fills the page; on short windows the page scrolls instead
+    // and the matrix keeps a usable height.
+    return LayoutBuilder(
+      builder: (context, constraints) => constraints.maxHeight >= 520
+          ? page
+          : SingleChildScrollView(child: SizedBox(height: 640, child: page)),
     );
   }
 
-  Widget _matrixHeader(
-    BuildContext context,
+  /// Live numbers for the page header.
+  List<GridStat> _headerStats(
     AccessProvider access,
     int routeCount,
-    int roleCount,
-    int departmentCount,
+    List<String> roles,
+    List<String> departments,
   ) {
-    return Wrap(
-      alignment: WrapAlignment.spaceBetween,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      spacing: SizeConfig.scaleWidth(context, 12),
-      runSpacing: SizeConfig.scaleHeight(context, 10),
-      children: [
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 9)),
-              decoration: BoxDecoration(
-                color: AppColors.brandGreen.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(
-                Icons.admin_panel_settings_outlined,
-                color: AppColors.brandGreen,
-                size: SizeConfig.iconSize(context, 22),
-              ),
-            ),
-            SizedBox(width: SizeConfig.scaleWidth(context, 10)),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Permission Matrix',
-                  style: TextStyle(
-                    fontSize: SizeConfig.fontSize(context, 18),
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                Text(
-                  '$routeCount menus x $roleCount roles + '
-                  '$departmentCount departments',
-                  style: TextStyle(
-                    fontSize: SizeConfig.fontSize(context, 12),
-                    color: Theme.of(context).textTheme.bodySmall?.color,
-                  ),
-                ),
-              ],
-            ),
-          ],
+    final importOn = departments
+        .where((dept) => access.importEnabledForDepartment(dept))
+        .length;
+    final deleteOn = departments
+        .where((dept) => access.deleteEnabledForDepartment(dept))
+        .length;
+    final importOff = departments.length - importOn;
+    final deleteOff = departments.length - deleteOn;
+    return [
+      GridStat(
+        label: 'menus',
+        value: '$routeCount',
+        icon: Icons.menu_open_rounded,
+      ),
+      GridStat(
+        label: roles.length == 1 ? 'role' : 'roles',
+        value: '${roles.length}',
+        color: GridPalette.info,
+        icon: Icons.badge_outlined,
+      ),
+      GridStat(
+        label: departments.length == 1 ? 'department' : 'departments',
+        value: '${departments.length}',
+        color: GridPalette.info,
+        icon: Icons.apartment_outlined,
+      ),
+      if (departments.isNotEmpty) ...[
+        GridStat(
+          label: 'import enabled',
+          value: '$importOn/${departments.length}',
+          color: importOff > 0 ? GridPalette.warning : GridPalette.accent,
+          icon: Icons.upload_file_outlined,
+          tooltip: 'Departments that may import files and create shots',
         ),
-        Row(
-          mainAxisSize: MainAxisSize.min,
+        GridStat(
+          label: 'delete enabled',
+          value: '$deleteOn/${departments.length}',
+          color: deleteOff > 0 ? GridPalette.warning : GridPalette.accent,
+          icon: Icons.delete_sweep_outlined,
+          tooltip: 'Departments that see delete actions',
+        ),
+      ],
+      if (access.isSaving || access.isSavingSettings)
+        const GridStat(
+          label: 'saving',
+          value: '…',
+          color: GridPalette.info,
+          icon: Icons.cloud_upload_outlined,
+          highlight: true,
+        ),
+    ];
+  }
+
+  Widget _toolbar(BuildContext context, AccessProvider access) {
+    final allImport = _allDepartmentsImportEnabled(access);
+    final allDelete = _allDepartmentsDeleteEnabled(access);
+    return GridToolbar(
+      groups: [
+        GridToolbarGroup(
           children: [
-            IconButton(
-              tooltip: 'Reset permissions',
-              onPressed: access.isSaving ? null : _resetPermissions,
-              icon: const Icon(Icons.refresh_rounded),
-            ),
-            IconButton(
+            GridButton(
+              icon: allImport
+                  ? Icons.upload_file_outlined
+                  : Icons.block_outlined,
+              label: 'Import options',
               tooltip: 'Import options by department',
+              kind: GridButtonKind.toggle,
+              selected: allImport,
               onPressed: access.isSavingSettings
                   ? null
                   : () => _showImportOptionsDialog(context, access),
-              icon: Icon(
-                _allDepartmentsImportEnabled(access)
-                    ? Icons.upload_file_outlined
-                    : Icons.block_outlined,
-                color: _allDepartmentsImportEnabled(access)
-                    ? AppColors.brandGreen
-                    : Colors.red,
-              ),
             ),
-            IconButton(
+            GridButton(
+              icon: allDelete
+                  ? Icons.delete_sweep_outlined
+                  : Icons.delete_forever_outlined,
+              label: 'Delete options',
               tooltip: 'Delete options by department',
+              kind: GridButtonKind.toggle,
+              selected: allDelete,
               onPressed: access.isSavingSettings
                   ? null
                   : () => _showDeleteOptionsDialog(context, access),
-              icon: Icon(
-                _allDepartmentsDeleteEnabled(access)
-                    ? Icons.delete_sweep_outlined
-                    : Icons.delete_forever_outlined,
-                color: _allDepartmentsDeleteEnabled(access)
-                    ? AppColors.brandGreen
-                    : Colors.red,
-              ),
+            ),
+          ],
+        ),
+        GridToolbarGroup(
+          children: [
+            GridButton(
+              icon: Icons.restart_alt_rounded,
+              label: 'Reset permissions',
+              tooltip: 'Reset every menu permission to the defaults and save',
+              kind: GridButtonKind.danger,
+              busy: access.isSaving,
+              onPressed: access.isSaving ? null : _resetPermissions,
             ),
           ],
         ),
@@ -262,161 +279,144 @@ class _AccessProviderScreenState extends State<AccessProviderScreen> {
     List<String> departments,
     List<Map<String, dynamic>> rows,
   ) {
-    return Container(
-      decoration: BoxDecoration(
-        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(10),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            // Columns hug their content; the table still fills the available
-            // width and scrolls horizontally/vertically inside this box when
-            // the content is wider or taller than the viewport.
-            return Scrollbar(
-              controller: _tableHScroll,
-              thumbVisibility: true,
-              child: SingleChildScrollView(
-                controller: _tableHScroll,
-                scrollDirection: Axis.horizontal,
-                child: ConstrainedBox(
-                  constraints: BoxConstraints(minWidth: constraints.maxWidth),
-                  child: Scrollbar(
-                    controller: _tableVScroll,
-                    thumbVisibility: true,
-                    child: SingleChildScrollView(
-                      controller: _tableVScroll,
-                      child: DarkDataTable(
-                        dataRowMinHeight: 56,
-                        border: TableBorder(
-                          borderRadius: BorderRadius.all(Radius.circular(0)),
-                          horizontalInside: BorderSide(
-                            color: Theme.of(context).dividerColor,
-                            width: 1,
-                          ),
-                        ),
-                        dataRowMaxHeight: 64,
-                        columnSpacing: SizeConfig.scaleWidth(context, 28),
-                        columns: [
-                          DataColumn(
-                            columnWidth: MaxColumnWidth(
-                              IntrinsicColumnWidth(),
-                              FixedColumnWidth(
-                                SizeConfig.scaleWidth(context, 180),
-                              ),
-                            ),
-                            label: SortableHeader(
-                              label: 'Menu',
-                              isSorted: _permissionSortIndex == 0,
-                              sortAscending: _permissionSortAscending,
-                              onTap: () => _togglePermissionSort(0),
-                            ),
-                          ),
-                          ...roles.map(
-                            (item) => DataColumn(
-                              columnWidth: IntrinsicColumnWidth(),
-                              label: SortableHeader(
-                                label: item,
-                                isSorted:
-                                    _permissionSortIndex ==
-                                    roles.indexOf(item) + 1,
-                                sortAscending: _permissionSortAscending,
-                                onTap: () => _togglePermissionSort(
-                                  roles.indexOf(item) + 1,
-                                ),
-                              ),
-                            ),
-                          ),
-                          ...departments.map(
-                            (dept) => DataColumn(
-                              columnWidth: IntrinsicColumnWidth(),
-                              label: SortableHeader(
-                                label: dept,
-                                isSorted:
-                                    _permissionSortIndex ==
-                                    roles.length +
-                                        departments.indexOf(dept) +
-                                        1,
-                                sortAscending: _permissionSortAscending,
-                                onTap: () => _togglePermissionSort(
-                                  roles.length + departments.indexOf(dept) + 1,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                        rows: rows
-                            .map((row) {
-                              final route = row['route'].toString();
-                              return DataRow(
-                                cells: [
-                                  DataCell(
-                                    Text(
-                                      access.labelForRoute(
-                                        route,
-                                        role: 'Admin',
-                                      ),
-                                      style: const TextStyle(
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ),
-                                  ...roles.map((item) {
-                                    final canEdit = !access.isAdminRole(item);
-                                    final color = _roleColor(item);
-                                    return DataCell(
-                                      Switch(
-                                        value: row[item] == true,
-                                        onChanged: canEdit
-                                            ? (enabled) => _updateMenuAccess(
-                                                context,
-                                                access,
-                                                item,
-                                                route,
-                                                enabled,
-                                              )
-                                            : null,
-                                        activeThumbColor: color,
-                                        activeTrackColor: color.withValues(
-                                          alpha: 0.45,
-                                        ),
-                                      ),
-                                    );
-                                  }),
-                                  ...departments.map((dept) {
-                                    final color = _departmentColor(dept);
-                                    return DataCell(
-                                      Switch(
-                                        value: row[_deptKey(dept)] == true,
-                                        onChanged: (enabled) =>
-                                            _updateDepartmentMenuAccess(
-                                              context,
-                                              access,
-                                              dept,
-                                              route,
-                                              enabled,
-                                            ),
-                                        activeThumbColor: color,
-                                        activeTrackColor: color.withValues(
-                                          alpha: 0.45,
-                                        ),
-                                      ),
-                                    );
-                                  }),
-                                ],
-                              );
-                            })
-                            .toList(growable: false),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // Columns hug their content; the table still fills the available
+        // width and scrolls horizontally/vertically inside this box when
+        // the content is wider or taller than the viewport.
+        return Scrollbar(
+          controller: _tableHScroll,
+          thumbVisibility: true,
+          child: SingleChildScrollView(
+            controller: _tableHScroll,
+            scrollDirection: Axis.horizontal,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minWidth: constraints.maxWidth),
+              child: Scrollbar(
+                controller: _tableVScroll,
+                thumbVisibility: true,
+                child: SingleChildScrollView(
+                  controller: _tableVScroll,
+                  child: DarkDataTable(
+                    dataRowMinHeight: 56,
+                    border: const TableBorder(
+                      horizontalInside: BorderSide(
+                        color: GridPalette.border,
+                        width: 1,
                       ),
                     ),
+                    dataRowMaxHeight: 64,
+                    columnSpacing: SizeConfig.scaleWidth(context, 28),
+                    columns: [
+                      DataColumn(
+                        columnWidth: MaxColumnWidth(
+                          IntrinsicColumnWidth(),
+                          FixedColumnWidth(SizeConfig.scaleWidth(context, 180)),
+                        ),
+                        label: SortableHeader(
+                          label: 'Menu',
+                          isSorted: _permissionSortIndex == 0,
+                          sortAscending: _permissionSortAscending,
+                          onTap: () => _togglePermissionSort(0),
+                        ),
+                      ),
+                      ...roles.map(
+                        (item) => DataColumn(
+                          columnWidth: IntrinsicColumnWidth(),
+                          label: SortableHeader(
+                            label: item,
+                            isSorted:
+                                _permissionSortIndex ==
+                                roles.indexOf(item) + 1,
+                            sortAscending: _permissionSortAscending,
+                            onTap: () =>
+                                _togglePermissionSort(roles.indexOf(item) + 1),
+                          ),
+                        ),
+                      ),
+                      ...departments.map(
+                        (dept) => DataColumn(
+                          columnWidth: IntrinsicColumnWidth(),
+                          label: SortableHeader(
+                            label: dept,
+                            isSorted:
+                                _permissionSortIndex ==
+                                roles.length + departments.indexOf(dept) + 1,
+                            sortAscending: _permissionSortAscending,
+                            onTap: () => _togglePermissionSort(
+                              roles.length + departments.indexOf(dept) + 1,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                    rows: rows
+                        .map((row) {
+                          final route = row['route'].toString();
+                          return DataRow(
+                            cells: [
+                              DataCell(
+                                Text(
+                                  access.labelForRoute(route, role: 'Admin'),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                    color: GridPalette.text,
+                                  ),
+                                ),
+                              ),
+                              ...roles.map((item) {
+                                final canEdit = !access.isAdminRole(item);
+                                final color = _roleColor(item);
+                                return DataCell(
+                                  Switch(
+                                    value: row[item] == true,
+                                    onChanged: canEdit
+                                        ? (enabled) => _updateMenuAccess(
+                                            context,
+                                            access,
+                                            item,
+                                            route,
+                                            enabled,
+                                          )
+                                        : null,
+                                    activeThumbColor: color,
+                                    activeTrackColor: color.withValues(
+                                      alpha: 0.45,
+                                    ),
+                                  ),
+                                );
+                              }),
+                              ...departments.map((dept) {
+                                final color = _departmentColor(dept);
+                                return DataCell(
+                                  Switch(
+                                    value: row[_deptKey(dept)] == true,
+                                    onChanged: (enabled) =>
+                                        _updateDepartmentMenuAccess(
+                                          context,
+                                          access,
+                                          dept,
+                                          route,
+                                          enabled,
+                                        ),
+                                    activeThumbColor: color,
+                                    activeTrackColor: color.withValues(
+                                      alpha: 0.45,
+                                    ),
+                                  ),
+                                );
+                              }),
+                            ],
+                          );
+                        })
+                        .toList(growable: false),
                   ),
                 ),
               ),
-            );
-          },
-        ),
-      ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -453,7 +453,7 @@ class _AccessProviderScreenState extends State<AccessProviderScreen> {
           return AlertDialog(
             title: Row(
               children: [
-                Icon(Icons.upload_file_outlined, color: AppColors.brandGreen),
+                Icon(Icons.upload_file_outlined, color: GridPalette.accent),
                 const SizedBox(width: 10),
                 const Expanded(child: Text('Import Options by Department')),
               ],
@@ -474,7 +474,7 @@ class _AccessProviderScreenState extends State<AccessProviderScreen> {
                       'department is enabled.',
                       style: TextStyle(
                         fontSize: SizeConfig.fontSize(context, 13),
-                        color: Theme.of(context).textTheme.bodySmall?.color,
+                        color: GridPalette.muted,
                       ),
                     ),
                   ),
@@ -497,8 +497,8 @@ class _AccessProviderScreenState extends State<AccessProviderScreen> {
                                   ? 'Import enabled'
                                   : 'Import disabled',
                             ),
-                            activeThumbColor: AppColors.brandGreen,
-                            activeTrackColor: AppColors.brandGreen.withValues(
+                            activeThumbColor: GridPalette.accent,
+                            activeTrackColor: GridPalette.accent.withValues(
                               alpha: 0.45,
                             ),
                             value: access.importEnabledForDepartment(dept),
@@ -575,7 +575,7 @@ class _AccessProviderScreenState extends State<AccessProviderScreen> {
           return AlertDialog(
             title: Row(
               children: [
-                Icon(Icons.delete_sweep_outlined, color: AppColors.brandGreen),
+                Icon(Icons.delete_sweep_outlined, color: GridPalette.accent),
                 const SizedBox(width: 10),
                 const Expanded(child: Text('Delete Options by Department')),
               ],
@@ -595,7 +595,7 @@ class _AccessProviderScreenState extends State<AccessProviderScreen> {
                       'is enabled.',
                       style: TextStyle(
                         fontSize: SizeConfig.fontSize(context, 13),
-                        color: Theme.of(context).textTheme.bodySmall?.color,
+                        color: GridPalette.muted,
                       ),
                     ),
                   ),
@@ -618,8 +618,8 @@ class _AccessProviderScreenState extends State<AccessProviderScreen> {
                                   ? 'Delete enabled'
                                   : 'Delete disabled',
                             ),
-                            activeThumbColor: AppColors.brandGreen,
-                            activeTrackColor: AppColors.brandGreen.withValues(
+                            activeThumbColor: GridPalette.accent,
+                            activeTrackColor: GridPalette.accent.withValues(
                               alpha: 0.45,
                             ),
                             value: access.deleteEnabledForDepartment(dept),
@@ -741,7 +741,7 @@ class _AccessProviderScreenState extends State<AccessProviderScreen> {
       case 'management':
         return const Color(0xFFEC4899);
       default:
-        return AppColors.brandGreen;
+        return GridPalette.accent;
     }
   }
 
@@ -762,7 +762,7 @@ class _AccessProviderScreenState extends State<AccessProviderScreen> {
       case 'management':
         return const Color(0xFFEC4899);
       default:
-        return AppColors.brandGreen;
+        return GridPalette.accent;
     }
   }
 }

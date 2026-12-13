@@ -6,10 +6,7 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/utils/size_config.dart';
 import '../../../shared/widgets/custom_dropdown.dart';
 import '../../../shared/widgets/custom_text_field.dart';
-import '../../../shared/widgets/glass_container.dart';
-import '../../../shared/widgets/gradient_box_border.dart';
-import '../../../shared/widgets/gradient_button.dart';
-import '../../../shared/widgets/loading_widget.dart';
+import '../../../shared/widgets/module_ui.dart';
 import '../../auth/controller/auth_controller.dart';
 import '../../users/model/user_model.dart';
 
@@ -152,458 +149,419 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final authController = context.watch<AuthController>();
     final user = authController.currentUser;
 
     if (_isLoading) {
-      return const LoadingWidget(message: 'Loading profile...');
+      return ModulePage(
+        maxWidth: 1100,
+        header: GridPageHeader(
+          title: user?.name ?? 'Profile',
+          icon: Icons.account_circle_outlined,
+          subtitle: 'Loading profile…',
+        ),
+        child: const SizedBox(
+          height: 420,
+          child: GridLoadingState(message: 'Loading profile…'),
+        ),
+      );
     }
 
     final isMobile = SizeConfig.isMobile(context);
-    final formWidth = isMobile ? double.infinity : 620.0;
 
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      body: SingleChildScrollView(
-        padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 16)),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: 900),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                // ── Header card: avatar + read-only role/dept ──
-                _buildHeaderCard(context, user, isDark),
-                SizedBox(height: SizeConfig.scaleHeight(context, 16)),
-                if (isMobile)
-                  _buildMobileLayout(context, user, isDark, formWidth)
-                else
-                  _buildDesktopLayout(context, user, isDark, formWidth),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  // ───────────────────────────────────────────────────────────────────────────
-  // Layout builders
-  // ───────────────────────────────────────────────────────────────────────────
-
-  Widget _buildMobileLayout(
-    BuildContext context,
-    UserModel? user,
-    bool isDark,
-    double formWidth,
-  ) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _buildEditableFormCard(context, isDark, formWidth),
-        SizedBox(height: SizeConfig.scaleHeight(context, 16)),
-        _buildTeamVisibilityCard(context, isDark, formWidth),
-      ],
-    );
-  }
-
-  Widget _buildDesktopLayout(
-    BuildContext context,
-    UserModel? user,
-    bool isDark,
-    double formWidth,
-  ) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(
-          flex: 6,
-          child: _buildEditableFormCard(context, isDark, formWidth),
-        ),
-        SizedBox(width: SizeConfig.scaleWidth(context, 16)),
-        Expanded(
-          flex: 4,
-          child: _buildTeamVisibilityCard(context, isDark, formWidth),
-        ),
-      ],
-    );
-  }
-
-  // ───────────────────────────────────────────────────────────────────────────
-  // Header card (avatar + role/department read-only)
-  // ───────────────────────────────────────────────────────────────────────────
-
-  Widget _buildHeaderCard(BuildContext context, UserModel? user, bool isDark) {
-    final avatarText = (user?.avatar.isNotEmpty ?? false)
-        ? user!.avatar
-        : ((user?.name.isNotEmpty ?? false)
-              ? user!.name.characters.first.toUpperCase()
-              : 'U');
-
-    return GlassContainer(
-      borderRadius: SizeConfig.scaleWidth(context, 16),
-      padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 16)),
-      child: Row(
-        children: [
-          Container(
-            width: SizeConfig.scaleWidth(context, 72),
-            height: SizeConfig.scaleWidth(context, 72),
-            decoration: BoxDecoration(
-              gradient: AppColors.brandGradient,
-              shape: BoxShape.circle,
-            ),
-            alignment: Alignment.center,
-            child: Text(
-              avatarText,
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: SizeConfig.fontSize(context, 24),
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ),
-          SizedBox(width: SizeConfig.scaleWidth(context, 16)),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  user?.name ?? 'User',
-                  style: TextStyle(
-                    fontSize: SizeConfig.fontSize(context, 18),
-                    fontWeight: FontWeight.bold,
-                    color: isDark
-                        ? AppColors.darkTextPrimary
-                        : AppColors.lightTextPrimary,
-                  ),
-                ),
-                SizedBox(height: SizeConfig.scaleHeight(context, 6)),
-                Wrap(
-                  spacing: SizeConfig.scaleWidth(context, 8),
-                  runSpacing: SizeConfig.scaleHeight(context, 6),
-                  children: [
-                    _infoChip(context, Icons.badge_outlined, user?.role ?? ''),
-                    _infoChip(
-                      context,
-                      Icons.business_outlined,
-                      user?.department ?? '',
-                    ),
-                    if ((user?.level.isNotEmpty ?? false))
-                      _infoChip(context, Icons.stars_outlined, user!.level),
-                  ],
-                ),
-                SizedBox(height: SizeConfig.scaleHeight(context, 6)),
-                Text(
-                  'Role & department cannot be changed from here.',
-                  style: TextStyle(
-                    fontSize: SizeConfig.fontSize(context, 12),
-                    color: isDark
-                        ? AppColors.darkTextSecondary
-                        : AppColors.lightTextSecondary,
-                  ),
-                ),
-              ],
-            ),
+    return ModulePage(
+      maxWidth: 1100,
+      header: GridPageHeader(
+        title: (user?.name.isNotEmpty ?? false) ? user!.name : 'Profile',
+        icon: Icons.account_circle_outlined,
+        subtitle: [
+          if ((user?.role ?? '').isNotEmpty) user!.role,
+          if ((user?.department ?? '').isNotEmpty) user!.department,
+        ].join('  ·  '),
+        stats: _headerStats(user),
+        trailing: [
+          GridButton(
+            icon: Icons.save_outlined,
+            label: _isSaving ? 'Saving…' : 'Save Changes',
+            kind: GridButtonKind.primary,
+            busy: _isSaving,
+            onPressed: _isSaving ? null : _handleSave,
           ),
         ],
       ),
-    );
-  }
-
-  Widget _infoChip(BuildContext context, IconData icon, String label) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Container(
-      padding: EdgeInsets.symmetric(
-        horizontal: SizeConfig.scaleWidth(context, 10),
-        vertical: SizeConfig.scaleHeight(context, 4),
-      ),
-      decoration: BoxDecoration(
-        color: AppColors.brandGreen.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(SizeConfig.scaleWidth(context, 20)),
-        border: Border.all(color: AppColors.brandGreen.withValues(alpha: 0.4)),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            icon,
-            size: SizeConfig.iconSize(context, 14),
-            color: AppColors.brandGreen,
-          ),
-          SizedBox(width: SizeConfig.scaleWidth(context, 4)),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: SizeConfig.fontSize(context, 12),
-              fontWeight: FontWeight.w600,
-              color: isDark
-                  ? AppColors.darkTextPrimary
-                  : AppColors.lightTextPrimary,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ───────────────────────────────────────────────────────────────────────────
-  // Editable form card
-  // ───────────────────────────────────────────────────────────────────────────
-
-  Widget _buildEditableFormCard(
-    BuildContext context,
-    bool isDark,
-    double formWidth,
-  ) {
-    return GlassContainer(
-      borderRadius: SizeConfig.scaleWidth(context, 16),
-      padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 16)),
       child: Form(
         key: _formKey,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              'Personal Details',
-              style: TextStyle(
-                fontSize: SizeConfig.fontSize(context, 16),
-                fontWeight: FontWeight.bold,
-                color: isDark
-                    ? AppColors.darkTextPrimary
-                    : AppColors.lightTextPrimary,
-              ),
-            ),
-            SizedBox(height: SizeConfig.scaleHeight(context, 14)),
-            _buildFieldCard(
-              context,
-              title: 'ACCOUNT',
-              child: Column(
-                children: [
-                  CustomTextField(
-                    controller: _nameController,
-                    labelText: 'Full Name',
-                    prefixIcon: Icons.person_outline,
-                    validator: (value) {
-                      if ((value ?? '').trim().isEmpty) {
-                        return 'Name is required';
-                      }
-                      return null;
-                    },
-                  ),
-                  SizedBox(height: SizeConfig.scaleHeight(context, 12)),
-                  CustomTextField(
-                    controller: _emailController,
-                    labelText: 'Email',
-                    prefixIcon: Icons.email_outlined,
-                    keyboardType: TextInputType.emailAddress,
-                    validator: (value) {
-                      final email = (value ?? '').trim();
-                      if (email.isEmpty) return 'Email is required';
-                      if (!email.contains('@')) return 'Enter a valid email';
-                      return null;
-                    },
-                  ),
-                  SizedBox(height: SizeConfig.scaleHeight(context, 12)),
-                  CustomTextField(
-                    controller: _phoneController,
-                    labelText: 'Phone',
-                    prefixIcon: Icons.phone_outlined,
-                    keyboardType: TextInputType.phone,
-                  ),
-                  SizedBox(height: SizeConfig.scaleHeight(context, 12)),
-                  CustomTextField(
-                    controller: _employeeIdController,
-                    labelText: 'Employee ID',
-                    prefixIcon: Icons.badge_outlined,
-                  ),
-                  SizedBox(height: SizeConfig.scaleHeight(context, 12)),
-                  CustomDropdown<String>(
-                    labelText: 'Level (Senior List)',
-                    hintText: 'Select your level',
-                    prefixIcon: Icons.stars_outlined,
-                    value: _selectedLevel.isEmpty ? null : _selectedLevel,
-                    items: AppConstants.artistLevels,
-                    itemToString: (level) => level,
-                    onChanged: (level) {
-                      if (level == null) return;
-                      setState(() => _selectedLevel = level);
-                    },
-                  ),
-                ],
-              ),
-            ),
-            SizedBox(height: SizeConfig.scaleHeight(context, 14)),
-            _buildFieldCard(
-              context,
-              title: 'CHANGE PASSWORD',
-              child: Column(
-                children: [
-                  CustomTextField(
-                    controller: _currentPasswordController,
-                    labelText: 'Current Password',
-                    prefixIcon: Icons.lock_outline,
-                    isPassword: true,
-                  ),
-                  SizedBox(height: SizeConfig.scaleHeight(context, 12)),
-                  CustomTextField(
-                    controller: _newPasswordController,
-                    labelText: 'New Password',
-                    prefixIcon: Icons.lock_reset_outlined,
-                    isPassword: true,
-                    validator: (value) {
-                      if ((value ?? '').isNotEmpty && value!.length < 6) {
-                        return 'Password must be at least 6 characters';
-                      }
-                      return null;
-                    },
-                  ),
-                  SizedBox(height: SizeConfig.scaleHeight(context, 12)),
-                  CustomTextField(
-                    controller: _confirmPasswordController,
-                    labelText: 'Confirm New Password',
-                    prefixIcon: Icons.lock_outline,
-                    isPassword: true,
-                    validator: (value) {
-                      if ((value ?? '').isNotEmpty &&
-                          value != _newPasswordController.text) {
-                        return 'Passwords do not match';
-                      }
-                      return null;
-                    },
-                  ),
-                ],
-              ),
-            ),
-            SizedBox(height: SizeConfig.scaleHeight(context, 18)),
-            GradientButton(
-              text: _isSaving ? 'Saving...' : 'Save Changes',
-              icon: Icons.save_outlined,
-              isLoading: _isSaving,
-              onPressed: _isSaving ? null : _handleSave,
-            ),
+            _buildIdentityCard(context, user),
+            const SizedBox(height: 16),
+            if (isMobile)
+              _buildMobileLayout(context)
+            else
+              _buildDesktopLayout(context),
           ],
         ),
       ),
     );
   }
 
-  Widget _buildFieldCard(
-    BuildContext context, {
-    required String title,
-    required Widget child,
-  }) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
-    return Container(
-      padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 14)),
-      decoration: BoxDecoration(
-        color: isDark
-            ? Colors.white.withValues(alpha: 0.04)
-            : Colors.black.withValues(alpha: 0.03),
-        borderRadius: BorderRadius.circular(SizeConfig.scaleWidth(context, 14)),
-        border: GradientBoxBorder(gradient: AppColors.brandGradient, width: 1),
+  /// Live numbers for the page header.
+  List<GridStat> _headerStats(UserModel? user) {
+    final level = user?.level ?? '';
+    final employeeId = _employeeIdController.text.trim();
+    return [
+      GridStat(
+        label: 'level',
+        value: level.isEmpty ? '—' : level,
+        icon: Icons.stars_outlined,
+        color: level.isEmpty ? GridPalette.warning : GridPalette.accent,
+        highlight: level.isEmpty,
+        tooltip: level.isEmpty ? 'Pick your level below' : null,
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      if (employeeId.isNotEmpty)
+        GridStat(
+          label: 'employee ID',
+          value: employeeId,
+          icon: Icons.badge_outlined,
+        ),
+      GridStat(
+        label: 'manager',
+        value: _manager == null
+            ? 'None'
+            : (_manager!['name'] ?? 'Assigned').toString(),
+        icon: Icons.supervisor_account_outlined,
+        color: _manager == null ? GridPalette.muted : GridPalette.info,
+      ),
+      GridStat(
+        label: _seniors.length == 1 ? 'senior' : 'seniors',
+        value: '${_seniors.length}',
+        icon: Icons.groups_outlined,
+        color: GridPalette.info,
+      ),
+    ];
+  }
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Layout builders
+  // ───────────────────────────────────────────────────────────────────────────
+
+  Widget _buildMobileLayout(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _buildAccountCard(context),
+        const SizedBox(height: 16),
+        _buildPasswordCard(context),
+        const SizedBox(height: 16),
+        _buildManagerCard(context),
+        const SizedBox(height: 16),
+        _buildSeniorsCard(context),
+      ],
+    );
+  }
+
+  Widget _buildDesktopLayout(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          flex: 6,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildAccountCard(context),
+              const SizedBox(height: 16),
+              _buildPasswordCard(context),
+            ],
+          ),
+        ),
+        const SizedBox(width: 16),
+        Expanded(
+          flex: 4,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildManagerCard(context),
+              const SizedBox(height: 16),
+              _buildSeniorsCard(context),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // Identity card (avatar + role/department read-only)
+  // ───────────────────────────────────────────────────────────────────────────
+
+  Widget _buildIdentityCard(BuildContext context, UserModel? user) {
+    final avatarText = (user?.avatar.isNotEmpty ?? false)
+        ? user!.avatar
+        : ((user?.name.isNotEmpty ?? false)
+              ? user!.name.characters.first.toUpperCase()
+              : 'U');
+
+    return SectionCard(
+      child: Row(
         children: [
-          Text(
-            title,
-            style: TextStyle(
-              fontSize: SizeConfig.fontSize(context, 11),
-              letterSpacing: 1.1,
-              fontWeight: FontWeight.w700,
-              color: isDark
-                  ? Colors.white.withValues(alpha: 0.85)
-                  : Colors.black.withValues(alpha: 0.72),
+          Container(
+            width: 64,
+            height: 64,
+            decoration: BoxDecoration(
+              color: GridPalette.accent.withValues(alpha: 0.16),
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: GridPalette.accent.withValues(alpha: 0.5),
+              ),
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              avatarText,
+              style: const TextStyle(
+                color: GridPalette.accent,
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+              ),
             ),
           ),
-          SizedBox(height: SizeConfig.scaleHeight(context, 10)),
-          child,
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  user?.name ?? 'User',
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                    color: GridPalette.text,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    if ((user?.role ?? '').isNotEmpty)
+                      StatusBadge(
+                        label: user!.role,
+                        color: GridPalette.accent,
+                        icon: Icons.badge_outlined,
+                      ),
+                    if ((user?.department ?? '').isNotEmpty)
+                      StatusBadge(
+                        label: user!.department,
+                        color: GridPalette.info,
+                        icon: Icons.business_outlined,
+                      ),
+                    if ((user?.level.isNotEmpty ?? false))
+                      StatusBadge(
+                        label: user!.level,
+                        color: GridPalette.warning,
+                        icon: Icons.stars_outlined,
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                const Row(
+                  children: [
+                    Icon(Icons.lock_outline, size: 13, color: GridPalette.faint),
+                    SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        'Role & department cannot be changed from here.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: GridPalette.muted,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
   }
 
   // ───────────────────────────────────────────────────────────────────────────
-  // Team visibility card (Senior List + Manager — read only)
+  // Editable form cards
   // ───────────────────────────────────────────────────────────────────────────
 
-  Widget _buildTeamVisibilityCard(
-    BuildContext context,
-    bool isDark,
-    double formWidth,
-  ) {
-    return GlassContainer(
-      borderRadius: SizeConfig.scaleWidth(context, 16),
-      padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 16)),
+  Widget _buildAccountCard(BuildContext context) {
+    return SectionCard(
+      title: 'Account',
+      subtitle: 'Your personal details',
+      icon: Icons.person_outline,
+      child: Column(
+        children: [
+          CustomTextField(
+            controller: _nameController,
+            labelText: 'Full Name',
+            prefixIcon: Icons.person_outline,
+            validator: (value) {
+              if ((value ?? '').trim().isEmpty) {
+                return 'Name is required';
+              }
+              return null;
+            },
+          ),
+          const SizedBox(height: 12),
+          CustomTextField(
+            controller: _emailController,
+            labelText: 'Email',
+            prefixIcon: Icons.email_outlined,
+            keyboardType: TextInputType.emailAddress,
+            validator: (value) {
+              final email = (value ?? '').trim();
+              if (email.isEmpty) return 'Email is required';
+              if (!email.contains('@')) return 'Enter a valid email';
+              return null;
+            },
+          ),
+          const SizedBox(height: 12),
+          CustomTextField(
+            controller: _phoneController,
+            labelText: 'Phone',
+            prefixIcon: Icons.phone_outlined,
+            keyboardType: TextInputType.phone,
+          ),
+          const SizedBox(height: 12),
+          CustomTextField(
+            controller: _employeeIdController,
+            labelText: 'Employee ID',
+            prefixIcon: Icons.badge_outlined,
+          ),
+          const SizedBox(height: 12),
+          CustomDropdown<String>(
+            labelText: 'Level (Senior List)',
+            hintText: 'Select your level',
+            prefixIcon: Icons.stars_outlined,
+            value: _selectedLevel.isEmpty ? null : _selectedLevel,
+            items: AppConstants.artistLevels,
+            itemToString: (level) => level,
+            onChanged: (level) {
+              if (level == null) return;
+              setState(() => _selectedLevel = level);
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPasswordCard(BuildContext context) {
+    return SectionCard(
+      title: 'Change Password',
+      subtitle: 'Leave blank to keep your current password',
+      icon: Icons.lock_reset_outlined,
+      iconColor: GridPalette.warning,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            'Team Visibility',
-            style: TextStyle(
-              fontSize: SizeConfig.fontSize(context, 16),
-              fontWeight: FontWeight.bold,
-              color: isDark
-                  ? AppColors.darkTextPrimary
-                  : AppColors.lightTextPrimary,
+          CustomTextField(
+            controller: _currentPasswordController,
+            labelText: 'Current Password',
+            prefixIcon: Icons.lock_outline,
+            isPassword: true,
+          ),
+          const SizedBox(height: 12),
+          CustomTextField(
+            controller: _newPasswordController,
+            labelText: 'New Password',
+            prefixIcon: Icons.lock_reset_outlined,
+            isPassword: true,
+            validator: (value) {
+              if ((value ?? '').isNotEmpty && value!.length < 6) {
+                return 'Password must be at least 6 characters';
+              }
+              return null;
+            },
+          ),
+          const SizedBox(height: 12),
+          CustomTextField(
+            controller: _confirmPasswordController,
+            labelText: 'Confirm New Password',
+            prefixIcon: Icons.lock_outline,
+            isPassword: true,
+            validator: (value) {
+              if ((value ?? '').isNotEmpty &&
+                  value != _newPasswordController.text) {
+                return 'Passwords do not match';
+              }
+              return null;
+            },
+          ),
+          const SizedBox(height: 16),
+          Align(
+            alignment: Alignment.centerRight,
+            child: GridButton(
+              icon: Icons.save_outlined,
+              label: _isSaving ? 'Saving…' : 'Save Changes',
+              kind: GridButtonKind.primary,
+              busy: _isSaving,
+              onPressed: _isSaving ? null : _handleSave,
             ),
-          ),
-          SizedBox(height: SizeConfig.scaleHeight(context, 14)),
-          _buildFieldCard(
-            context,
-            title: 'YOUR MANAGER',
-            child: _manager == null
-                ? _emptyMessage(context, 'No manager assigned yet.')
-                : _managerTile(context, _manager!),
-          ),
-          SizedBox(height: SizeConfig.scaleHeight(context, 14)),
-          _buildFieldCard(
-            context,
-            title: 'SENIOR LIST',
-            child: _seniors.isEmpty
-                ? _emptyMessage(context, 'No seniors found in your department.')
-                : Column(
-                    children: [
-                      for (var i = 0; i < _seniors.length; i++) ...[
-                        _seniorTile(context, _seniors[i]),
-                        if (i < _seniors.length - 1)
-                          Divider(
-                            height: SizeConfig.scaleHeight(context, 16),
-                            color: isDark
-                                ? AppColors.darkCardBorder
-                                : AppColors.lightCardBorder,
-                          ),
-                      ],
-                    ],
-                  ),
           ),
         ],
       ),
     );
   }
 
-  Widget _emptyMessage(BuildContext context, String message) {
+  // ───────────────────────────────────────────────────────────────────────────
+  // Team visibility cards (Manager + Senior List — read only)
+  // ───────────────────────────────────────────────────────────────────────────
+
+  Widget _buildManagerCard(BuildContext context) {
+    return SectionCard(
+      title: 'Your Manager',
+      icon: Icons.supervisor_account_outlined,
+      iconColor: GridPalette.info,
+      child: _manager == null
+          ? _emptyMessage('No manager assigned yet.')
+          : _managerTile(_manager!),
+    );
+  }
+
+  Widget _buildSeniorsCard(BuildContext context) {
+    return SectionCard(
+      title: 'Senior List',
+      subtitle: _seniors.isEmpty
+          ? 'Your department'
+          : '${_seniors.length} in your department',
+      icon: Icons.groups_outlined,
+      iconColor: GridPalette.info,
+      child: _seniors.isEmpty
+          ? _emptyMessage('No seniors found in your department.')
+          : Column(
+              children: [
+                for (var i = 0; i < _seniors.length; i++) ...[
+                  _seniorTile(_seniors[i]),
+                  if (i < _seniors.length - 1)
+                    const Divider(height: 16, color: GridPalette.border),
+                ],
+              ],
+            ),
+    );
+  }
+
+  Widget _emptyMessage(String message) {
     return Padding(
-      padding: EdgeInsets.symmetric(
-        vertical: SizeConfig.scaleHeight(context, 8),
-      ),
+      padding: const EdgeInsets.symmetric(vertical: 4),
       child: Text(
         message,
-        style: TextStyle(
-          fontSize: SizeConfig.fontSize(context, 13),
-          color: Theme.of(context).brightness == Brightness.dark
-              ? AppColors.darkTextSecondary
-              : AppColors.lightTextSecondary,
-        ),
+        style: const TextStyle(fontSize: 13, color: GridPalette.muted),
       ),
     );
   }
 
-  Widget _managerTile(BuildContext context, Map<String, dynamic> manager) {
+  Widget _managerTile(Map<String, dynamic> manager) {
     return _personTile(
-      context,
       name: manager['name'] ?? 'Manager',
       subtitle: manager['role'] ?? '',
       avatar: manager['avatar'] ?? '',
@@ -611,9 +569,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
-  Widget _seniorTile(BuildContext context, Map<String, dynamic> senior) {
+  Widget _seniorTile(Map<String, dynamic> senior) {
     return _personTile(
-      context,
       name: senior['name'] ?? '',
       subtitle: [
         if (senior['level'] != null && senior['level'].toString().isNotEmpty)
@@ -626,30 +583,28 @@ class _ProfileScreenState extends State<ProfileScreen> {
     );
   }
 
-  Widget _personTile(
-    BuildContext context, {
+  Widget _personTile({
     required String name,
     required String subtitle,
     required String avatar,
     required IconData icon,
   }) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
     final avatarText = avatar.isNotEmpty ? avatar : 'U';
     return Row(
       children: [
         CircleAvatar(
-          radius: SizeConfig.scaleWidth(context, 18),
-          backgroundColor: AppColors.brandGreen.withValues(alpha: 0.15),
+          radius: 17,
+          backgroundColor: GridPalette.accent.withValues(alpha: 0.15),
           child: Text(
             avatarText,
-            style: TextStyle(
-              color: AppColors.brandGreen,
-              fontSize: SizeConfig.fontSize(context, 13),
+            style: const TextStyle(
+              color: GridPalette.accent,
+              fontSize: 13,
               fontWeight: FontWeight.bold,
             ),
           ),
         ),
-        SizedBox(width: SizeConfig.scaleWidth(context, 12)),
+        const SizedBox(width: 12),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -658,36 +613,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 name,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: SizeConfig.fontSize(context, 14),
+                style: const TextStyle(
+                  fontSize: 13.5,
                   fontWeight: FontWeight.w600,
-                  color: isDark
-                      ? AppColors.darkTextPrimary
-                      : AppColors.lightTextPrimary,
+                  color: GridPalette.text,
                 ),
               ),
               if (subtitle.isNotEmpty) ...[
-                SizedBox(height: SizeConfig.scaleHeight(context, 2)),
+                const SizedBox(height: 2),
                 Text(
                   subtitle,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: SizeConfig.fontSize(context, 12),
-                    color: isDark
-                        ? AppColors.darkTextSecondary
-                        : AppColors.lightTextSecondary,
-                  ),
+                  style: const TextStyle(fontSize: 12, color: GridPalette.muted),
                 ),
               ],
             ],
           ),
         ),
-        Icon(
-          icon,
-          size: SizeConfig.iconSize(context, 18),
-          color: AppColors.brandGreen,
-        ),
+        Icon(icon, size: 17, color: GridPalette.faint),
       ],
     );
   }

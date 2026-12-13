@@ -8,7 +8,10 @@ import '../../core/providers/access_provider.dart';
 import '../../core/utils/size_config.dart';
 import '../../modules/auth/controller/auth_controller.dart';
 import '../../modules/notifications/controller/notification_controller.dart';
+import '../../modules/production_management/view/production_management_screen.dart';
+import '../../modules/projects/view/projects_screen.dart';
 import 'custom_sidebar.dart';
+import 'sheet_grid/grid_page_chrome.dart';
 
 class MainLayout extends StatefulWidget {
   final Widget child;
@@ -16,12 +19,57 @@ class MainLayout extends StatefulWidget {
 
   const MainLayout({super.key, required this.child, required this.pageTitle});
 
+  /// Pages built here once and kept alive (hidden) while the user is on
+  /// other pages, so their in-memory state — unsynced edits, undo history,
+  /// scroll position, selection — is still there when they come back.
+  static final Map<String, Widget Function()> keptAliveRoutes = {
+    '/projects': () => const ProjectsScreen(),
+    '/production-management': () => const ProductionManagementScreen(),
+  };
+
   @override
   State<MainLayout> createState() => _MainLayoutState();
 }
 
 class _MainLayoutState extends State<MainLayout> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+
+  // Kept-alive pages already visited, in first-visit order (stable order
+  // keeps their State objects attached across rebuilds).
+  final Map<String, Widget> _keptPages = {};
+
+  Widget _body(String path) {
+    final access = context.watch<AccessProvider>();
+    final auth = context.read<AuthController>();
+    final user = auth.currentUser;
+    // Drop a kept page the user has lost access to.
+    _keptPages.removeWhere(
+      (route, _) => !access.canAccessPath(
+        user?.role ?? '',
+        route,
+        department: user?.department,
+      ),
+    );
+    final builder = MainLayout.keptAliveRoutes[path];
+    if (builder != null) {
+      _keptPages.putIfAbsent(
+        path,
+        () => KeyedSubtree(key: ValueKey('kept:$path'), child: builder()),
+      );
+    }
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        if (builder == null) KeyedSubtree(key: const ValueKey('route'), child: widget.child),
+        for (final entry in _keptPages.entries)
+          _KeptAlivePage(
+            key: ValueKey('host:${entry.key}'),
+            active: entry.key == path,
+            child: entry.value,
+          ),
+      ],
+    );
+  }
 
   @override
   void initState() {
@@ -378,7 +426,32 @@ class _MainLayoutState extends State<MainLayout> {
         padding: EdgeInsets.symmetric(
           horizontal: SizeConfig.scaleWidth(context, isMobile ? 10 : 20),
         ),
-        child: widget.child,
+        // Every module shares the Projects / Production look: buttons,
+        // inputs, dialogs, menus, chips and snack bars.
+        child: GridPageTheme(child: _body(currentRoute)),
+      ),
+    );
+  }
+}
+
+/// Shows [child] when [active]; otherwise keeps it mounted but invisible,
+/// without animations, focus or pointer input.
+class _KeptAlivePage extends StatelessWidget {
+  const _KeptAlivePage({super.key, required this.active, required this.child});
+
+  final bool active;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Offstage(
+      offstage: !active,
+      child: TickerMode(
+        enabled: active,
+        child: ExcludeFocus(
+          excluding: !active,
+          child: IgnorePointer(ignoring: !active, child: child),
+        ),
       ),
     );
   }

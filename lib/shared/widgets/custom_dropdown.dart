@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../core/constants/app_colors.dart';
 import '../../core/utils/size_config.dart';
+import 'sheet_grid/grid_page_chrome.dart';
 
 class CustomDropdown<T> extends StatefulWidget {
   final T? value;
@@ -65,8 +66,8 @@ class _CustomDropdownState<T> extends State<CustomDropdown<T>> {
       ),
       contentPadding: SizeConfig.paddingSymmetric(
         context,
-        horizontal: compact ? 8 : 16,
-        vertical: compact ? 10 : 14,
+        horizontal: compact ? 8 : 12,
+        vertical: compact ? 10 : 12,
       ),
       prefixIcon: widget.prefixIcon != null
           ? Icon(
@@ -77,38 +78,7 @@ class _CustomDropdownState<T> extends State<CustomDropdown<T>> {
               size: SizeConfig.iconSize(context, 20),
             )
           : null,
-      filled: true,
-      fillColor: isDark
-          ? Colors.white.withOpacity(0.03)
-          : Colors.black.withOpacity(0.02),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(SizeConfig.scaleWidth(context, 3)),
-        borderSide: BorderSide(
-          color: isDark ? AppColors.darkCardBorder : AppColors.lightCardBorder,
-          width: SizeConfig.scaleWidth(context, 1),
-        ),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(
-          SizeConfig.scaleWidth(context, compact ? 4 : 8),
-        ),
-        borderSide: const BorderSide(color: AppColors.brandGreen, width: 1.5),
-      ),
-      errorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(
-          SizeConfig.scaleWidth(context, compact ? 4 : 8),
-        ),
-        borderSide: const BorderSide(color: AppColors.priorityHigh, width: 1),
-      ),
-      focusedErrorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(
-          SizeConfig.scaleWidth(context, compact ? 4 : 8),
-        ),
-        borderSide: BorderSide(
-          color: AppColors.priorityHigh,
-          width: SizeConfig.scaleWidth(context, 1.5),
-        ),
-      ),
+      // Fill, borders and radius come from the page's input theme.
     );
   }
 
@@ -152,7 +122,8 @@ class _CustomDropdownState<T> extends State<CustomDropdown<T>> {
         color: isDark ? AppColors.darkTextPrimary : AppColors.lightTextPrimary,
         fontSize: SizeConfig.fontSize(context, widget.compact ? 12 : 14),
       ),
-      dropdownColor: isDark ? AppColors.darkBg : Colors.white,
+      dropdownColor: isDark ? GridPalette.surfaceHigh : Colors.white,
+      borderRadius: BorderRadius.circular(10),
       decoration: _decoration(context, isDark, widget.compact),
     );
 
@@ -165,8 +136,8 @@ class _CustomDropdownState<T> extends State<CustomDropdown<T>> {
         Text(
           widget.labelText,
           style: TextStyle(
-            fontSize: SizeConfig.fontSize(context, 13),
-            fontWeight: FontWeight.bold,
+            fontSize: SizeConfig.fontSize(context, 12.5),
+            fontWeight: FontWeight.w600,
             color: isDark
                 ? AppColors.darkTextSecondary
                 : AppColors.lightTextSecondary,

@@ -8,10 +8,8 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/providers/access_provider.dart';
 import '../../../core/utils/size_config.dart';
 import '../../../core/models/domain_models.dart';
-import '../../../shared/widgets/empty_state_widget.dart';
 import '../../../shared/widgets/glass_container.dart';
-import '../../../shared/widgets/gradient_box_border.dart';
-import '../../../shared/widgets/loading_widget.dart';
+import '../../../shared/widgets/module_ui.dart';
 import '../../../shared/widgets/sortable_header.dart';
 import '../../../shared/widgets/dark_grid.dart';
 import '../../auth/controller/auth_controller.dart';
@@ -73,193 +71,145 @@ class _TeamsScreenState extends State<TeamsScreen> {
   @override
   Widget build(BuildContext context) {
     final controller = context.watch<TeamController>();
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      floatingActionButtonLocation: FloatingActionButtonLocation.endFloat,
-      floatingActionButton: Padding(
-        padding: const EdgeInsets.all(8.0),
-        child: FloatingActionButton.extended(
-          backgroundColor: AppColors.brandGreen,
-          foregroundColor: Colors.white,
-          onPressed: () => _addMember(context, controller),
-          icon: const Icon(Icons.person_add_alt_1),
-          label: const Text('Add Member'),
-        ),
-      ),
-      body: _body(context, controller),
-    );
-  }
-
-  Widget _body(BuildContext context, TeamController controller) {
-    if (controller.isLoading && controller.teams.isEmpty) {
-      return const LoadingWidget(message: 'Loading teams...');
-    }
-    if (controller.teams.isEmpty) {
-      return const EmptyStateWidget(
-        icon: Icons.groups_outlined,
-        title: 'No teams',
-        description: 'No artists found for your accessible departments.',
-      );
-    }
-
     final departments = controller.teams;
+    final selectedIndex = _selectedIndex < departments.length
+        ? _selectedIndex
+        : 0;
+    final loadingFirst = controller.isLoading && departments.isEmpty;
     final memberCount = departments.fold<int>(
       0,
       (sum, d) => sum + d.members.length,
     );
-    final selectedIndex = _selectedIndex < departments.length
-        ? _selectedIndex
-        : 0;
 
-    return Padding(
-      padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 12)),
-      child: GlassContainer(
-        padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 16)),
-        child: ListView(
-          // direction: Axis.horizontal,
-          // crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // ── Header: title row + department selector buttons ──
-            _teamsHeader(
-              context,
-              memberCount,
-              departments.length,
-              departments,
-              selectedIndex,
-            ),
-            SizedBox(height: SizeConfig.scaleHeight(context, 12)),
-            // ── Selected department fills the view; scrolls internally ──
-            SizedBox(
-              child: _membersTab(
-                context,
-                controller,
-                departments[selectedIndex],
-              ),
-            ),
-          ],
-        ),
+    return ModulePage(
+      header: GridPageHeader(
+        title: 'Teams',
+        icon: Icons.groups_outlined,
+        subtitle: loadingFirst
+            ? 'Loading…'
+            : '$memberCount members across ${departments.length} '
+                  '${departments.length == 1 ? 'department' : 'departments'}',
+        stats: departments.isEmpty ? const [] : _headerStats(departments),
       ),
+      toolbar: _toolbar(context, controller, departments, selectedIndex),
+      child: _body(context, controller, departments, selectedIndex),
     );
   }
 
-  Widget _teamsHeader(
+  /// Live numbers for the page header.
+  List<GridStat> _headerStats(List<DepartmentTeam> departments) {
+    final members = [for (final d in departments) ...d.members];
+    final roles = {
+      for (final m in members)
+        if (m.role.trim().isNotEmpty) m.role.trim().toLowerCase(),
+    };
+    final artists = members
+        .where((m) => m.role.toLowerCase() == AppConstants.roleArtist.toLowerCase())
+        .toList(growable: false);
+    final noLevel = artists
+        .where((m) => (m.level ?? '').trim().isEmpty)
+        .length;
+    return [
+      GridStat(
+        label: members.length == 1 ? 'member' : 'members',
+        value: '${members.length}',
+        icon: Icons.people_alt_outlined,
+      ),
+      GridStat(
+        label: departments.length == 1 ? 'department' : 'departments',
+        value: '${departments.length}',
+        color: GridPalette.info,
+        icon: Icons.apartment_outlined,
+      ),
+      GridStat(
+        label: roles.length == 1 ? 'role' : 'roles',
+        value: '${roles.length}',
+        color: GridPalette.info,
+        icon: Icons.badge_outlined,
+      ),
+      GridStat(
+        label: artists.length == 1 ? 'artist' : 'artists',
+        value: '${artists.length}',
+        color: GridPalette.accent,
+        icon: Icons.brush_outlined,
+      ),
+      GridStat(
+        label: 'without level',
+        value: '$noLevel',
+        color: noLevel > 0 ? GridPalette.warning : GridPalette.muted,
+        icon: Icons.trending_up_rounded,
+        highlight: noLevel > 0,
+        tooltip: 'Artists with no level set',
+      ),
+    ];
+  }
+
+  Widget _toolbar(
     BuildContext context,
-    int memberCount,
-    int departmentCount,
+    TeamController controller,
     List<DepartmentTeam> departments,
     int selectedIndex,
   ) {
-    return Row(
-      children: [
-        Container(
-          padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 9)),
-          decoration: BoxDecoration(
-            color: AppColors.brandGreen.withValues(alpha: 0.14),
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Icon(
-            Icons.groups_outlined,
-            color: AppColors.brandGreen,
-            size: SizeConfig.iconSize(context, 22),
-          ),
+    return GridToolbar(
+      groups: [
+        GridToolbarGroup(
+          children: [
+            GridButton(
+              icon: Icons.person_add_alt_1,
+              label: 'Add Member',
+              kind: GridButtonKind.primary,
+              onPressed: () => _addMember(context, controller),
+            ),
+          ],
         ),
-        SizedBox(width: SizeConfig.scaleWidth(context, 10)),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Teams',
-                style: TextStyle(
-                  fontSize: SizeConfig.fontSize(context, 18),
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              Text(
-                '$memberCount members across $departmentCount departments',
-                style: TextStyle(
-                  fontSize: SizeConfig.fontSize(context, 12),
-                  color: Theme.of(context).textTheme.bodySmall?.color,
-                ),
-              ),
-            ],
+        // Department selector (scrolls horizontally when it does not fit).
+        if (departments.isNotEmpty)
+          SegmentTabs(
+            labels: [for (final d in departments) d.department],
+            counts: [for (final d in departments) d.members.length],
+            selected: selectedIndex,
+            onSelected: (i) => setState(() => _selectedIndex = i),
           ),
-        ),
-        SizedBox(width: SizeConfig.scaleWidth(context, 12)),
-        // ── Department selector buttons (horizontally aligned) ──
-        Expanded(
-          child: _departmentButtons(context, departments, selectedIndex),
+        GridToolbarGroup(
+          children: [
+            GridButton(
+              icon: Icons.refresh_rounded,
+              label: 'Refresh',
+              busy: controller.isLoading,
+              onPressed: controller.isLoading
+                  ? null
+                  : () => controller.loadTeams(),
+            ),
+          ],
         ),
       ],
     );
   }
 
-  Widget _departmentButtons(
+  Widget _body(
     BuildContext context,
+    TeamController controller,
     List<DepartmentTeam> departments,
     int selectedIndex,
   ) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Align(
-      alignment: Alignment.centerRight,
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (var i = 0; i < departments.length; i++) ...[
-              _departmentButton(
-                context,
-                departments[i],
-                isDark,
-                selected: i == selectedIndex,
-                onTap: () => setState(() => _selectedIndex = i),
-              ),
-              SizedBox(width: SizeConfig.scaleWidth(context, 8)),
-            ],
-          ],
+    // The page scrolls, so placeholder states get a fixed height.
+    if (controller.isLoading && departments.isEmpty) {
+      return const SizedBox(
+        height: 380,
+        child: GridLoadingState(message: 'Loading teams…'),
+      );
+    }
+    if (departments.isEmpty) {
+      return const SizedBox(
+        height: 380,
+        child: GridEmptyState(
+          icon: Icons.groups_outlined,
+          title: 'No teams',
+          message: 'No artists found for your accessible departments.',
         ),
-      ),
-    );
-  }
-
-  Widget _departmentButton(
-    BuildContext context,
-    DepartmentTeam department,
-    bool isDark, {
-    required bool selected,
-    required VoidCallback onTap,
-  }) {
-    return Material(
-      color: selected
-          ? AppColors.brandGreen
-          : isDark
-          ? Colors.white.withValues(alpha: 0.06)
-          : Colors.black.withValues(alpha: 0.04),
-      borderRadius: BorderRadius.circular(SizeConfig.scaleWidth(context, 8)),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(SizeConfig.scaleWidth(context, 8)),
-        onTap: onTap,
-        child: Container(
-          padding: EdgeInsets.symmetric(
-            horizontal: SizeConfig.scaleWidth(context, 14),
-            vertical: SizeConfig.scaleHeight(context, 8),
-          ),
-          child: Text(
-            department.department,
-            style: TextStyle(
-              color: selected
-                  ? Colors.white
-                  : isDark
-                  ? Colors.white
-                  : AppColors.darkBg,
-              fontSize: SizeConfig.fontSize(context, 13),
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ),
-      ),
-    );
+      );
+    }
+    return _membersTab(context, controller, departments[selectedIndex]);
   }
 
   Widget _membersTab(
@@ -268,48 +218,53 @@ class _TeamsScreenState extends State<TeamsScreen> {
     DepartmentTeam scope,
   ) {
     if (scope.members.isEmpty) {
-      return const Center(
-        child: EmptyStateWidget(
+      return const SizedBox(
+        height: 380,
+        child: GridEmptyState(
           icon: Icons.groups_outlined,
           title: 'No team members',
-          description: 'No artists found for this department.',
+          message: 'No artists found for this department.',
         ),
       );
     }
 
     final groups = _groupMembersByRole(scope.members);
 
-    // Fills the available viewport; scrolling happens inside the table area.
-    return RefreshIndicator(
-      onRefresh: () => controller.loadTeams(),
-      child: Wrap(
-        direction: Axis.horizontal,
-        // mainAxisSize: MainAxisSize.min,
-        // crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          for (final group in groups) ...[
-            Padding(
-              padding: const EdgeInsets.all(8.0),
-              child: SizedBox(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _roleSectionHeader(
-                      context,
-                      group.role,
-                      group.members.length,
+    // One card per role; two columns on wide screens.
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const gap = 12.0;
+        final columns = constraints.maxWidth >= 1200 && groups.length > 1
+            ? 2
+            : 1;
+        final cardWidth =
+            (constraints.maxWidth - gap * (columns - 1)) / columns;
+        return Wrap(
+          spacing: gap,
+          runSpacing: gap,
+          children: [
+            for (final group in groups)
+              SizedBox(
+                width: cardWidth,
+                child: SectionCard(
+                  title: _pluralRole(group.role),
+                  icon: Icons.badge_outlined,
+                  iconColor: _roleColor(group.role),
+                  padding: const EdgeInsets.fromLTRB(14, 14, 14, 6),
+                  actions: [
+                    StatusBadge(
+                      label:
+                          '${group.members.length} '
+                          '${group.members.length == 1 ? 'member' : 'members'}',
+                      color: _roleColor(group.role),
                     ),
-                    SizedBox(height: SizeConfig.scaleHeight(context, 8)),
-                    _roleTable(context, controller, group.members),
-                    SizedBox(height: SizeConfig.scaleHeight(context, 16)),
                   ],
+                  child: _roleTable(context, controller, group.members),
                 ),
               ),
-            ),
           ],
-        ],
-      ),
+        );
+      },
     );
   }
 
@@ -352,55 +307,6 @@ class _TeamsScreenState extends State<TeamsScreen> {
     return display.toLowerCase().endsWith('s') ? display : '${display}s';
   }
 
-  Widget _roleSectionHeader(BuildContext context, String role, int count) {
-    final roleColor = _roleColor(role);
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          padding: EdgeInsets.symmetric(
-            horizontal: SizeConfig.scaleWidth(context, 12),
-            vertical: SizeConfig.scaleHeight(context, 6),
-          ),
-          decoration: BoxDecoration(
-            color: roleColor.withValues(alpha: 0.12),
-            borderRadius: BorderRadius.circular(
-              SizeConfig.scaleWidth(context, 8),
-            ),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                Icons.badge_outlined,
-                size: SizeConfig.iconSize(context, 16),
-                color: roleColor,
-              ),
-              SizedBox(width: SizeConfig.scaleWidth(context, 6)),
-              Text(
-                _pluralRole(role),
-                style: TextStyle(
-                  color: roleColor,
-                  fontSize: SizeConfig.fontSize(context, 13),
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              SizedBox(width: SizeConfig.scaleWidth(context, 6)),
-              Text(
-                '$count',
-                style: TextStyle(
-                  color: Theme.of(context).textTheme.bodySmall?.color,
-                  fontSize: SizeConfig.fontSize(context, 12),
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
   Widget _roleTable(
     BuildContext context,
     TeamController controller,
@@ -412,114 +318,129 @@ class _TeamsScreenState extends State<TeamsScreen> {
     final maxHeight = SizeConfig.scaleHeight(context, 480);
     final contentHeight = (sortedMembers.length + 1) * 56.0;
 
-    return Container(
-      decoration: BoxDecoration(
-        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
-        borderRadius: BorderRadius.circular(0),
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxHeight: contentHeight > maxHeight ? maxHeight : contentHeight,
       ),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(
-          maxHeight: contentHeight > maxHeight ? maxHeight : contentHeight,
-        ),
-        child: SingleChildScrollView(
+      child: LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
           scrollDirection: Axis.horizontal,
-          child: SingleChildScrollView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            scrollDirection: Axis.vertical,
-            child: DarkDataTable(
-              dataRowMinHeight: 56,
-              dataRowMaxHeight: 64,
-              columnSpacing: SizeConfig.scaleWidth(context, 28),
-              border: TableBorder(
-                borderRadius: BorderRadius.all(Radius.circular(0)),
-                horizontalInside: BorderSide(
-                  color: Theme.of(context).dividerColor,
-                  width: 1,
-                ),
-              ),
-              columns: [
-                DataColumn(
-                  label: SortableHeader(
-                    label: 'Member',
-                    isSorted: _teamSortIndex == 0,
-                    sortAscending: _teamSortAscending,
-                    onTap: () => _toggleTeamSort(0),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minWidth: constraints.maxWidth),
+            child: SingleChildScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              scrollDirection: Axis.vertical,
+              child: DarkDataTable(
+                dataRowMinHeight: 56,
+                dataRowMaxHeight: 64,
+                columnSpacing: SizeConfig.scaleWidth(context, 28),
+                border: const TableBorder(
+                  horizontalInside: BorderSide(
+                    color: GridPalette.border,
+                    width: 1,
                   ),
                 ),
-                DataColumn(
-                  label: SortableHeader(
-                    label: 'Department',
-                    isSorted: _teamSortIndex == 1,
-                    sortAscending: _teamSortAscending,
-                    onTap: () => _toggleTeamSort(1),
+                columns: [
+                  DataColumn(
+                    label: SortableHeader(
+                      label: 'Member',
+                      isSorted: _teamSortIndex == 0,
+                      sortAscending: _teamSortAscending,
+                      onTap: () => _toggleTeamSort(0),
+                    ),
                   ),
-                ),
-                DataColumn(
-                  label: SortableHeader(
-                    label: 'Level',
-                    isSorted: _teamSortIndex == 2,
-                    sortAscending: _teamSortAscending,
-                    onTap: () => _toggleTeamSort(2),
+                  DataColumn(
+                    label: SortableHeader(
+                      label: 'Department',
+                      isSorted: _teamSortIndex == 1,
+                      sortAscending: _teamSortAscending,
+                      onTap: () => _toggleTeamSort(1),
+                    ),
                   ),
-                ),
-                const DataColumn(label: Text('Actions')),
-              ],
-              rows: sortedMembers
-                  .map((member) {
-                    final roleColor = _roleColor(member.role);
-                    final deleteEnabled = context
-                        .watch<AccessProvider>()
-                        .deleteEnabledForDepartment(
-                          context
-                              .read<AuthController>()
-                              .currentUser
-                              ?.department,
-                        );
-                    return DataRow(
-                      cells: [
-                        DataCell(Text(member.name)),
-                        DataCell(Text(member.department)),
-                        DataCell(
-                          Text(
-                            member.level?.isNotEmpty == true
-                                ? member.level!
-                                : '-',
-                          ),
-                        ),
-                        DataCell(
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              _actionButton(
-                                context,
-                                Icons.edit_rounded,
-                                'Edit',
-                                roleColor,
-                                () => _editMember(context, controller, member),
+                  DataColumn(
+                    label: SortableHeader(
+                      label: 'Level',
+                      isSorted: _teamSortIndex == 2,
+                      sortAscending: _teamSortAscending,
+                      onTap: () => _toggleTeamSort(2),
+                    ),
+                  ),
+                  const DataColumn(label: Text('Actions')),
+                ],
+                rows: sortedMembers
+                    .map((member) {
+                      final roleColor = _roleColor(member.role);
+                      final deleteEnabled = context
+                          .watch<AccessProvider>()
+                          .deleteEnabledForDepartment(
+                            context
+                                .read<AuthController>()
+                                .currentUser
+                                ?.department,
+                          );
+                      return DataRow(
+                        cells: [
+                          DataCell(
+                            Text(
+                              member.name,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                                color: GridPalette.text,
                               ),
-                              if (deleteEnabled) ...[
-                                SizedBox(
-                                  width: SizeConfig.scaleWidth(context, 6),
-                                ),
+                            ),
+                          ),
+                          DataCell(
+                            Text(
+                              member.department,
+                              style: const TextStyle(color: GridPalette.muted),
+                            ),
+                          ),
+                          DataCell(
+                            member.level?.isNotEmpty == true
+                                ? StatusBadge(
+                                    label: member.level!,
+                                    color: roleColor,
+                                  )
+                                : const Text(
+                                    '-',
+                                    style: TextStyle(color: GridPalette.faint),
+                                  ),
+                          ),
+                          DataCell(
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
                                 _actionButton(
                                   context,
-                                  Icons.person_remove_rounded,
-                                  'Remove',
-                                  Colors.red.shade400,
-                                  () => _removeMember(
-                                    context,
-                                    controller,
-                                    member,
-                                  ),
+                                  Icons.edit_rounded,
+                                  'Edit',
+                                  roleColor,
+                                  () => _editMember(context, controller, member),
                                 ),
+                                if (deleteEnabled) ...[
+                                  SizedBox(
+                                    width: SizeConfig.scaleWidth(context, 6),
+                                  ),
+                                  _actionButton(
+                                    context,
+                                    Icons.person_remove_rounded,
+                                    'Remove',
+                                    GridPalette.danger,
+                                    () => _removeMember(
+                                      context,
+                                      controller,
+                                      member,
+                                    ),
+                                  ),
+                                ],
                               ],
-                            ],
+                            ),
                           ),
-                        ),
-                      ],
-                    );
-                  })
-                  .toList(growable: false),
+                        ],
+                      );
+                    })
+                    .toList(growable: false),
+              ),
             ),
           ),
         ),
@@ -583,7 +504,7 @@ class _TeamsScreenState extends State<TeamsScreen> {
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   gradient: LinearGradient(
-                    colors: [roleColor, roleColor.withOpacity(0.4)],
+                    colors: [roleColor, roleColor.withValues(alpha: 0.4)],
                     begin: Alignment.topLeft,
                     end: Alignment.bottomRight,
                   ),
@@ -636,7 +557,7 @@ class _TeamsScreenState extends State<TeamsScreen> {
                         vertical: SizeConfig.scaleHeight(context, 2),
                       ),
                       decoration: BoxDecoration(
-                        color: roleColor.withOpacity(0.1),
+                        color: roleColor.withValues(alpha: 0.1),
                         borderRadius: BorderRadius.circular(
                           SizeConfig.scaleWidth(context, 4),
                         ),
@@ -671,7 +592,7 @@ class _TeamsScreenState extends State<TeamsScreen> {
                       context,
                       Icons.person_remove_rounded,
                       'Remove',
-                      Colors.red.shade400,
+                      GridPalette.danger,
                       () => _removeMember(context, controller, member),
                     ),
                   ],
@@ -717,7 +638,7 @@ class _TeamsScreenState extends State<TeamsScreen> {
         vertical: SizeConfig.scaleHeight(context, 4),
       ),
       decoration: BoxDecoration(
-        color: color.withOpacity(0.08),
+        color: color.withValues(alpha: 0.08),
         borderRadius: BorderRadius.circular(SizeConfig.scaleWidth(context, 6)),
       ),
       child: Row(
@@ -754,7 +675,7 @@ class _TeamsScreenState extends State<TeamsScreen> {
         child: Container(
           padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 8)),
           decoration: BoxDecoration(
-            color: color.withOpacity(0.1),
+            color: color.withValues(alpha: 0.1),
             borderRadius: BorderRadius.circular(
               SizeConfig.scaleWidth(context, 8),
             ),
@@ -949,11 +870,6 @@ class _EditMemberDialogState extends State<_EditMemberDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: const Center(child: Text('Edit Team Member')),
-      shape: GradientBoxBorder(
-        gradient: AppColors.brandGradient,
-        width: 2,
-        borderRadius: BorderRadius.circular(SizeConfig.scaleWidth(context, 6)),
-      ),
       titlePadding: EdgeInsets.fromLTRB(
         SizeConfig.scaleWidth(context, 20),
         SizeConfig.scaleHeight(context, 20),
@@ -994,7 +910,7 @@ class _EditMemberDialogState extends State<_EditMemberDialog> {
                   itemToString: (v) => v,
                 ),
               if (_error != null)
-                Text(_error!, style: const TextStyle(color: Colors.red)),
+                Text(_error!, style: const TextStyle(color: GridPalette.danger)),
             ],
           ),
         ),
@@ -1109,11 +1025,6 @@ class _MemberDialogState extends State<_MemberDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: Center(child: const Text('Add Team Member')),
-      shape: GradientBoxBorder(
-        gradient: AppColors.brandGradient,
-        width: 2,
-        borderRadius: BorderRadius.circular(SizeConfig.scaleWidth(context, 6)),
-      ),
       titlePadding: EdgeInsets.fromLTRB(
         SizeConfig.scaleWidth(context, 20),
         SizeConfig.scaleHeight(context, 20),
@@ -1196,7 +1107,7 @@ class _MemberDialogState extends State<_MemberDialog> {
                   itemToString: (v) => v,
                 ),
               if (_error != null)
-                Text(_error!, style: const TextStyle(color: Colors.red)),
+                Text(_error!, style: const TextStyle(color: GridPalette.danger)),
             ],
           ),
         ),

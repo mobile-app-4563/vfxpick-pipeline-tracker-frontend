@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
-import '../../core/constants/app_colors.dart';
-import '../../core/utils/size_config.dart';
 
+import 'sheet_grid/grid_page_chrome.dart';
+
+/// Centered spinner with a short shimmering skeleton and optional message.
+/// Works in bounded and unbounded parents.
 class LoadingWidget extends StatefulWidget {
   final String? message;
 
@@ -32,94 +34,67 @@ class _LoadingWidgetState extends State<LoadingWidget>
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final baseColor = isDark
-        ? AppColors.darkCardBorder.withValues(alpha: 0.35)
-        : AppColors.lightCardBorder.withValues(alpha: 0.75);
-    final highlightColor = isDark
-        ? AppColors.darkTextSecondary.withValues(alpha: 0.28)
-        : Colors.white.withValues(alpha: 0.8);
-
+    const base = Color(0x0FFFFFFF);
+    const highlight = Color(0x24FFFFFF);
     return Center(
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (context, _) {
-          return Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ShaderMask(
-                blendMode: BlendMode.srcATop,
-                shaderCallback: (bounds) {
-                  final dx =
-                      (bounds.width * 2) * _controller.value - bounds.width;
-                  return LinearGradient(
-                    begin: Alignment.centerLeft,
-                    end: Alignment.centerRight,
-                    colors: [baseColor, highlightColor, baseColor],
-                    stops: const [0.1, 0.5, 0.9],
-                    transform: _SlideGradientTransform(translateX: dx),
-                  ).createShader(bounds);
-                },
-                child: Column(
-                  children: [
-                    _bar(
-                      context: context,
-                      width: 220,
-                      height: 14,
-                      color: baseColor,
-                    ),
-                    SizedBox(height: SizeConfig.scaleHeight(context, 10)),
-                    _bar(
-                      context: context,
-                      width: 170,
-                      height: 14,
-                      color: baseColor,
-                    ),
-                    SizedBox(height: SizeConfig.scaleHeight(context, 10)),
-                    _bar(
-                      context: context,
-                      width: 250,
-                      height: 14,
-                      color: baseColor,
-                    ),
-                  ],
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: GridPalette.accent,
+                  ),
                 ),
-              ),
-              if (widget.message != null) ...[
-                SizedBox(height: SizeConfig.scaleHeight(context, 16)),
+                const SizedBox(width: 10),
                 Text(
-                  widget.message!,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: SizeConfig.fontSize(context, 14),
+                  widget.message ?? 'Loading…',
+                  style: const TextStyle(
+                    color: GridPalette.muted,
+                    fontSize: 13,
                     fontWeight: FontWeight.w500,
                   ),
                 ),
               ],
-            ],
-          );
-        },
-      ),
-    );
-  }
-
-  Widget _bar({
-    required BuildContext context,
-    required double width,
-    required double height,
-    required Color color,
-  }) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(SizeConfig.scaleWidth(context, 6)),
-      child: Container(
-        width: SizeConfig.scaleWidth(context, width),
-        height: SizeConfig.scaleHeight(context, height),
-        decoration: BoxDecoration(
-          color: color,
-          borderRadius: BorderRadius.circular(
-            SizeConfig.scaleWidth(context, 6),
-          ),
+            ),
+            const SizedBox(height: 16),
+            AnimatedBuilder(
+              animation: _controller,
+              builder: (context, child) => ShaderMask(
+                blendMode: BlendMode.srcATop,
+                shaderCallback: (bounds) {
+                  final dx = (bounds.width * 2) * _controller.value - bounds.width;
+                  return LinearGradient(
+                    colors: const [base, highlight, base],
+                    stops: const [0.1, 0.5, 0.9],
+                    transform: _SlideGradientTransform(translateX: dx),
+                  ).createShader(bounds);
+                },
+                child: child,
+              ),
+              child: Column(
+                children: [
+                  for (final w in const [260.0, 200.0, 240.0])
+                    Container(
+                      width: w,
+                      height: 12,
+                      margin: const EdgeInsets.only(bottom: 9),
+                      decoration: BoxDecoration(
+                        color: base,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
         ),
       ),
     );

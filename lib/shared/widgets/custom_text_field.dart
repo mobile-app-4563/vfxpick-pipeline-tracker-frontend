@@ -52,8 +52,8 @@ class _CustomTextFieldState extends State<CustomTextField> {
         Text(
           widget.labelText,
           style: TextStyle(
-            fontSize: SizeConfig.fontSize(context, 13),
-            fontWeight: FontWeight.bold,
+            fontSize: SizeConfig.fontSize(context, 12.5),
+            fontWeight: FontWeight.w600,
             color: isDark
                 ? AppColors.darkTextSecondary
                 : AppColors.lightTextSecondary,
@@ -84,8 +84,8 @@ class _CustomTextFieldState extends State<CustomTextField> {
             ),
             contentPadding: SizeConfig.paddingSymmetric(
               context,
-              horizontal: 16,
-              vertical: 15,
+              horizontal: 12,
+              vertical: 12,
             ),
             prefixIcon: widget.prefixIcon != null
                 ? Icon(
@@ -133,44 +133,7 @@ class _CustomTextFieldState extends State<CustomTextField> {
                         : null,
                   )
                 : null,
-            filled: true,
-            fillColor: isDark
-                ? Colors.white.withOpacity(0.03)
-                : Colors.black.withOpacity(0.02),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(
-                SizeConfig.scaleWidth(context, 3),
-              ),
-              borderSide: BorderSide(
-                color: isDark
-                    ? AppColors.darkCardBorder
-                    : AppColors.lightCardBorder,
-                width: SizeConfig.scaleWidth(context, 1),
-              ),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(
-                SizeConfig.scaleWidth(context, 8),
-              ),
-              borderSide: const BorderSide(
-                color: AppColors.brandGreen,
-                width: 1.5,
-              ),
-            ),
-            errorBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
-              borderSide: const BorderSide(
-                color: AppColors.priorityHigh,
-                width: 1,
-              ),
-            ),
-            focusedErrorBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(8),
-              borderSide: const BorderSide(
-                color: AppColors.priorityHigh,
-                width: 1.5,
-              ),
-            ),
+            // Fill, borders and radius come from the page's input theme.
           ),
         ),
       ],

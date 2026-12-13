@@ -1,13 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../../../core/constants/app_colors.dart';
 import '../../../core/utils/excel_date_utils.dart';
 import '../../../core/utils/size_config.dart';
 import '../../../shared/widgets/dynamic_data_table.dart';
-import '../../../shared/widgets/empty_state_widget.dart';
-import '../../../shared/widgets/glass_container.dart';
-import '../../../shared/widgets/loading_widget.dart';
+import '../../../shared/widgets/module_ui.dart';
 import '../controller/bidding_controller.dart';
 
 /// Bidding page showing production-grid shots flagged as 'Bidding'
@@ -38,175 +35,214 @@ class _BiddingScreenState extends State<BiddingScreen> {
     return monthDayLabel(d);
   }
 
+  /// Live numbers for the page header.
+  List<GridStat> _headerStats(List<Map<String, dynamic>> bids) {
+    final clients = <String>{};
+    final shows = <String>{};
+    final months = <String>{};
+    var frames = 0;
+    var noEta = 0;
+    for (final b in bids) {
+      final c = (b['client'] ?? '').toString().trim();
+      final s = (b['show'] ?? '').toString().trim();
+      final m = (b['month'] ?? '').toString().trim();
+      if (c.isNotEmpty) clients.add(c);
+      if (s.isNotEmpty) shows.add('$c/$s');
+      if (m.isNotEmpty) months.add(m);
+      frames += int.tryParse((b['frames'] ?? '').toString().trim()) ?? 0;
+      if ((b['eta'] ?? '').toString().trim().isEmpty) noEta++;
+    }
+    return [
+      GridStat(
+        label: 'bidding shots',
+        value: '${bids.length}',
+        icon: Icons.gavel,
+      ),
+      GridStat(
+        label: 'clients',
+        value: '${clients.length}',
+        icon: Icons.business_outlined,
+        color: GridPalette.info,
+      ),
+      GridStat(
+        label: 'shows',
+        value: '${shows.length}',
+        icon: Icons.movie_outlined,
+        color: GridPalette.info,
+      ),
+      if (frames > 0)
+        GridStat(
+          label: 'frames',
+          value: '$frames',
+          icon: Icons.filter_frames_outlined,
+        ),
+      GridStat(
+        label: months.length == 1 ? 'month' : 'months',
+        value: '${months.length}',
+        icon: Icons.calendar_month_outlined,
+      ),
+      GridStat(
+        label: 'no ETA',
+        value: '$noEta',
+        icon: Icons.event_busy_outlined,
+        color: noEta > 0 ? GridPalette.warning : GridPalette.muted,
+        highlight: noEta > 0,
+        tooltip: 'Bidding shots without an ETA',
+      ),
+    ];
+  }
+
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      width: double.infinity,
-      height: MediaQuery.of(context).size.height,
-      child: Padding(
-        padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 16)),
-        child: Consumer<BiddingController>(
-          builder: (context, controller, child) {
-            if (controller.gridBidsLoading) {
-              return const Center(child: LoadingWidget());
-            }
-            if (controller.gridBidsError != null) {
-              return Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.error_outline,
-                      size: SizeConfig.iconSize(context, 48),
-                      color: Theme.of(context).colorScheme.error,
-                    ),
-                    SizedBox(height: SizeConfig.scaleHeight(context, 12)),
-                    Text(
-                      controller.gridBidsError!,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: SizeConfig.fontSize(context, 14),
-                      ),
-                    ),
-                    SizedBox(height: SizeConfig.scaleHeight(context, 16)),
-                    FilledButton.icon(
-                      onPressed: controller.fetchGridBids,
-                      icon: const Icon(Icons.refresh),
-                      label: const Text('Retry'),
-                    ),
-                  ],
-                ),
-              );
-            }
+    return Consumer<BiddingController>(
+      builder: (context, controller, child) {
+        final loading = controller.gridBidsLoading;
+        final error = controller.gridBidsError;
+        final bids = controller.gridBids;
 
-            final rows = controller.gridBids
-                .map(
-                  (b) => <String, dynamic>{
-                    'sno': (b['sNo'] ?? 0).toString(),
-                    'client': b['client'] ?? '—',
-                    'show': b['show'] ?? '—',
-                    'shot': b['shotCode'] ?? b['shotId'] ?? '—',
-                    'month': b['month'] ?? '—',
-                    'frames': b['frames'] ?? '—',
-                    'tasks': b['tasks'] ?? '—',
-                    'eta': _fmt(b['eta']),
-                    'workStation': b['workStation'] ?? '—',
-                    'reviewNotes': b['reviewNotes'] ?? '—',
-                  },
-                )
-                .toList(growable: false);
+        final header = GridPageHeader(
+          title: 'Bidding',
+          icon: Icons.gavel,
+          subtitle: loading
+              ? 'Loading…'
+              : 'Shots flagged “Bidding” in Production Management (JAN–DEC)',
+          stats: loading || error != null ? const [] : _headerStats(bids),
+        );
 
-            return RefreshIndicator(
-              onRefresh: controller.fetchGridBids,
-              child: SingleChildScrollView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.gavel,
-                          color: AppColors.brandGreen,
-                          size: SizeConfig.iconSize(context, 20),
-                        ),
-                        SizedBox(width: SizeConfig.scaleWidth(context, 8)),
-                        Text(
-                          'Bidding — Shots flagged for bidding (JAN-DEC)',
-                          style: TextStyle(
-                            fontWeight: FontWeight.bold,
-                            fontSize: SizeConfig.fontSize(context, 15),
-                          ),
-                        ),
-                        const Spacer(),
-                        Text(
-                          '${rows.length} shot(s)',
-                          style: TextStyle(
-                            color: AppColors.brandGreen,
-                            fontWeight: FontWeight.w600,
-                            fontSize: SizeConfig.fontSize(context, 13),
-                          ),
-                        ),
-                      ],
-                    ),
-                    SizedBox(height: SizeConfig.scaleHeight(context, 16)),
-                    if (rows.isEmpty)
-                      const EmptyStateWidget(
-                        icon: Icons.gavel,
-                        title: 'No bidding shots',
-                        description:
-                            'Shots marked as "Bidding" in the Production '
-                            'Management grid will appear here.',
-                      )
-                    else
-                      GlassContainer(
-                        padding: EdgeInsets.all(
-                          SizeConfig.scaleWidth(context, 8),
-                        ),
-                        child: DynamicDataTable(
-                          fields: [
-                            DynamicTableField(
-                              key: 'sno',
-                              label: 'S.No',
-                              width: SizeConfig.scaleWidth(context, 75),
-                            ),
-                            DynamicTableField(
-                              key: 'client',
-                              label: 'Client',
-                              width: SizeConfig.scaleWidth(context, 130),
-                            ),
-                            DynamicTableField(
-                              key: 'show',
-                              label: 'Show',
-                              width: SizeConfig.scaleWidth(context, 150),
-                            ),
-                            DynamicTableField(
-                              key: 'shot',
-                              label: 'Shot',
-                              width: SizeConfig.scaleWidth(context, 130),
-                            ),
-                            DynamicTableField(
-                              key: 'month',
-                              label: 'Month',
-                              width: SizeConfig.scaleWidth(context, 90),
-                            ),
-                            DynamicTableField(
-                              key: 'frames',
-                              label: 'Frames',
-                              width: SizeConfig.scaleWidth(context, 80),
-                            ),
-                            DynamicTableField(
-                              key: 'tasks',
-                              label: 'Tasks',
-                              width: SizeConfig.scaleWidth(context, 140),
-                            ),
-                            DynamicTableField(
-                              key: 'eta',
-                              label: 'ETA',
-                              width: SizeConfig.scaleWidth(context, 110),
-                            ),
-                            DynamicTableField(
-                              key: 'workStation',
-                              label: 'Work Station',
-                              width: SizeConfig.scaleWidth(context, 130),
-                            ),
-                            DynamicTableField(
-                              key: 'reviewNotes',
-                              label: 'Review Notes',
-                              width: SizeConfig.scaleWidth(context, 180),
-                            ),
-                          ],
-                          rows: rows,
-                          showCellBorders: true,
-                        ),
-                      ),
-                  ],
+        final toolbar = GridToolbar(
+          groups: [
+            GridToolbarGroup(
+              children: [
+                GridButton(
+                  icon: Icons.refresh,
+                  label: 'Refresh',
+                  busy: loading,
+                  onPressed: loading ? null : controller.fetchGridBids,
                 ),
+              ],
+            ),
+          ],
+        );
+
+        Widget body;
+        if (loading) {
+          body = const SizedBox(
+            height: 360,
+            child: GridLoadingState(message: 'Loading bidding shots…'),
+          );
+        } else if (error != null) {
+          body = SizedBox(
+            height: 360,
+            child: GridEmptyState(
+              icon: Icons.error_outline,
+              title: 'Could not load bidding shots',
+              message: error,
+              color: GridPalette.danger,
+              action: GridButton(
+                icon: Icons.refresh,
+                label: 'Retry',
+                kind: GridButtonKind.primary,
+                onPressed: controller.fetchGridBids,
               ),
-            );
-          },
-        ),
-      ),
+            ),
+          );
+        } else if (bids.isEmpty) {
+          body = const SizedBox(
+            height: 360,
+            child: GridEmptyState(
+              icon: Icons.gavel,
+              title: 'No bidding shots',
+              message:
+                  'Shots marked as "Bidding" in the Production '
+                  'Management grid will appear here.',
+            ),
+          );
+        } else {
+          final rows = bids
+              .map(
+                (b) => <String, dynamic>{
+                  'sno': (b['sNo'] ?? 0).toString(),
+                  'client': b['client'] ?? '—',
+                  'show': b['show'] ?? '—',
+                  'shot': b['shotCode'] ?? b['shotId'] ?? '—',
+                  'month': b['month'] ?? '—',
+                  'frames': b['frames'] ?? '—',
+                  'tasks': b['tasks'] ?? '—',
+                  'eta': _fmt(b['eta']),
+                  'workStation': b['workStation'] ?? '—',
+                  'reviewNotes': b['reviewNotes'] ?? '—',
+                },
+              )
+              .toList(growable: false);
+          body = SectionCard(
+            title: 'Bidding shots',
+            subtitle: '${rows.length} shot(s)',
+            icon: Icons.table_rows_outlined,
+            padding: const EdgeInsets.all(12),
+            child: DynamicDataTable(
+              fields: [
+                DynamicTableField(
+                  key: 'sno',
+                  label: 'S.No',
+                  width: SizeConfig.scaleWidth(context, 75),
+                ),
+                DynamicTableField(
+                  key: 'client',
+                  label: 'Client',
+                  width: SizeConfig.scaleWidth(context, 130),
+                ),
+                DynamicTableField(
+                  key: 'show',
+                  label: 'Show',
+                  width: SizeConfig.scaleWidth(context, 150),
+                ),
+                DynamicTableField(
+                  key: 'shot',
+                  label: 'Shot',
+                  width: SizeConfig.scaleWidth(context, 130),
+                ),
+                DynamicTableField(
+                  key: 'month',
+                  label: 'Month',
+                  width: SizeConfig.scaleWidth(context, 90),
+                ),
+                DynamicTableField(
+                  key: 'frames',
+                  label: 'Frames',
+                  width: SizeConfig.scaleWidth(context, 80),
+                ),
+                DynamicTableField(
+                  key: 'tasks',
+                  label: 'Tasks',
+                  width: SizeConfig.scaleWidth(context, 140),
+                ),
+                DynamicTableField(
+                  key: 'eta',
+                  label: 'ETA',
+                  width: SizeConfig.scaleWidth(context, 110),
+                ),
+                DynamicTableField(
+                  key: 'workStation',
+                  label: 'Work Station',
+                  width: SizeConfig.scaleWidth(context, 130),
+                ),
+                DynamicTableField(
+                  key: 'reviewNotes',
+                  label: 'Review Notes',
+                  width: SizeConfig.scaleWidth(context, 180),
+                ),
+              ],
+              rows: rows,
+              showCellBorders: true,
+            ),
+          );
+        }
+
+        return RefreshIndicator(
+          onRefresh: controller.fetchGridBids,
+          child: ModulePage(header: header, toolbar: toolbar, child: body),
+        );
+      },
     );
   }
 }

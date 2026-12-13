@@ -6,9 +6,7 @@ import '../../../core/providers/access_provider.dart';
 import '../../../core/services/inventory_service.dart';
 import '../../../core/utils/size_config.dart';
 import '../../auth/controller/auth_controller.dart';
-import '../../../shared/widgets/empty_state_widget.dart';
-import '../../../shared/widgets/glass_container.dart';
-import '../../../shared/widgets/loading_widget.dart';
+import '../../../shared/widgets/module_ui.dart';
 
 class InventoryScreen extends StatefulWidget {
   const InventoryScreen({super.key});
@@ -105,7 +103,7 @@ class _InventoryScreenState extends State<InventoryScreen> {
           ),
           ElevatedButton(
             style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.priorityHigh,
+              backgroundColor: GridPalette.danger,
             ),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Delete', style: TextStyle(color: Colors.white)),
@@ -169,52 +167,20 @@ class _InventoryScreenState extends State<InventoryScreen> {
   Color _statusColor(String status) {
     switch (status) {
       case 'Available':
-        return AppColors.statusApproved;
+        return GridPalette.accent;
       case 'Assigned':
-        return AppColors.statusAssigned;
+        return GridPalette.info;
       case 'Maintenance':
-        return AppColors.statusInProgress;
+        return GridPalette.warning;
       case 'Retired':
-        return AppColors.priorityHigh;
+        return GridPalette.danger;
       default:
-        return AppColors.statusPending;
+        return GridPalette.muted;
     }
   }
 
-  InputDecoration _filterInputDecoration(
-    BuildContext context, {
-    String? hintText,
-    String? labelText,
-    Widget? prefixIcon,
-  }) {
-    final baseBorder = OutlineInputBorder(
-      borderRadius: BorderRadius.circular(SizeConfig.scaleWidth(context, 6)),
-      borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.16)),
-    );
-
-    return InputDecoration(
-      hintText: hintText,
-      labelText: labelText,
-      prefixIcon: prefixIcon,
-      isDense: true,
-      contentPadding: EdgeInsets.symmetric(
-        vertical: SizeConfig.scaleHeight(context, 14),
-        horizontal: SizeConfig.scaleWidth(context, 14),
-      ),
-      filled: true,
-      fillColor: Colors.white.withValues(alpha: 0.04),
-      hintStyle: TextStyle(color: Colors.white.withValues(alpha: 0.72)),
-      labelStyle: TextStyle(color: Colors.white.withValues(alpha: 0.88)),
-      enabledBorder: baseBorder,
-      border: baseBorder,
-      focusedBorder: baseBorder.copyWith(
-        borderSide: BorderSide(
-          color: AppColors.brandGreen.withValues(alpha: 0.7),
-          width: SizeConfig.scaleWidth(context, 1.2),
-        ),
-      ),
-    );
-  }
+  int _countStatus(String status) =>
+      _items.where((i) => i['status'] == status).length;
 
   @override
   Widget build(BuildContext context) {
@@ -229,425 +195,365 @@ class _InventoryScreenState extends State<InventoryScreen> {
       context,
     ).deleteEnabledForDepartment(user?.department);
 
-    final screenWidth = MediaQuery.of(context).size.width;
-    final isMobile = screenWidth < 900;
-
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      floatingActionButton: canEdit
-          ? FloatingActionButton.extended(
-              backgroundColor: AppColors.brandGreen,
-              foregroundColor: Colors.white,
-              onPressed: () => _addOrEdit(),
-              icon: const Icon(Icons.add),
-              label: const Text('Add Item'),
-            )
-          : null,
-      body: RefreshIndicator(
-        onRefresh: _load,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Studio Hardware, Workstations, Wacom Tablets & Software Licenses',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                fontSize: SizeConfig.fontSize(context, 14),
-              ),
-            ),
-            SizedBox(height: SizeConfig.scaleHeight(context, 16)),
-            if (!_loading && _error == null) ...[
-              _buildStatsDashboard(isMobile),
-              SizedBox(height: SizeConfig.scaleHeight(context, 16)),
-            ],
-            _buildFilters(isMobile),
-            SizedBox(height: SizeConfig.scaleHeight(context, 16)),
-            Expanded(child: _buildBody(canEdit, canDelete)),
-          ],
-        ),
+    return ModulePage(
+      scrollable: false,
+      header: GridPageHeader(
+        title: 'Inventory',
+        icon: Icons.inventory_2_outlined,
+        subtitle: _loading && _items.isEmpty
+            ? 'Loading…'
+            : 'Studio hardware, workstations, Wacom tablets & software licenses',
+        stats: _loading || _error != null || _items.isEmpty
+            ? const []
+            : _headerStats(),
       ),
+      toolbar: _buildToolbar(canEdit),
+      child: _buildBody(canEdit, canDelete),
     );
   }
 
-  Widget _buildStatsDashboard(bool isMobile) {
+  /// Live numbers for the page header.
+  List<GridStat> _headerStats() {
     final total = _items.length;
-    final available = _items.where((i) => i['status'] == 'Available').length;
-    final assigned = _items.where((i) => i['status'] == 'Assigned').length;
-    final maintenance = _items
-        .where((i) => i['status'] == 'Maintenance')
+    final available = _countStatus('Available');
+    final assigned = _countStatus('Assigned');
+    final maintenance = _countStatus('Maintenance');
+    final retired = _countStatus('Retired');
+    final licenses = _items
+        .where((i) => i['category'] == 'Software License')
         .length;
-
-    final stats = [
-      _StatItem(
-        'Total Items',
-        total.toString(),
-        Icons.inventory_2_outlined,
-        AppColors.statusPending,
+    return [
+      GridStat(
+        label: 'items',
+        value: '$total',
+        icon: Icons.inventory_2_outlined,
       ),
-      _StatItem(
-        'Available',
-        available.toString(),
-        Icons.check_circle_outline,
-        AppColors.statusApproved,
+      GridStat(
+        label: 'available',
+        value: '$available',
+        icon: Icons.check_circle_outline,
+        color: GridPalette.accent,
       ),
-      _StatItem(
-        'Assigned',
-        assigned.toString(),
-        Icons.assignment_ind_outlined,
-        AppColors.statusAssigned,
+      GridStat(
+        label: 'assigned',
+        value: '$assigned',
+        icon: Icons.assignment_ind_outlined,
+        color: GridPalette.info,
       ),
-      _StatItem(
-        'Maintenance',
-        maintenance.toString(),
-        Icons.build_outlined,
-        AppColors.statusInProgress,
+      GridStat(
+        label: 'in maintenance',
+        value: '$maintenance',
+        icon: Icons.build_outlined,
+        color: maintenance > 0 ? GridPalette.warning : GridPalette.muted,
+        highlight: maintenance > 0,
+      ),
+      if (retired > 0)
+        GridStat(
+          label: 'retired',
+          value: '$retired',
+          icon: Icons.block_outlined,
+          color: GridPalette.danger,
+        ),
+      GridStat(
+        label: licenses == 1 ? 'license' : 'licenses',
+        value: '$licenses',
+        icon: Icons.key_outlined,
+        tooltip: 'Software license items',
       ),
     ];
-
-    if (isMobile) {
-      return SizedBox(
-        height: SizeConfig.scaleHeight(context, 85),
-        child: ListView.separated(
-          scrollDirection: Axis.horizontal,
-          itemCount: stats.length,
-          separatorBuilder: (ctx, index) =>
-              SizedBox(width: SizeConfig.scaleWidth(context, 8)),
-          itemBuilder: (ctx, idx) => SizedBox(
-            width: SizeConfig.scaleWidth(context, 140),
-            child: _buildStatCard(stats[idx]),
-          ),
-        ),
-      );
-    }
-
-    return Row(
-      children: stats
-          .map(
-            (s) => Expanded(
-              child: Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: SizeConfig.scaleWidth(context, 4),
-                ),
-                child: _buildStatCard(s),
-              ),
-            ),
-          )
-          .toList(),
-    );
   }
 
-  Widget _buildStatCard(_StatItem s) {
-    return GlassContainer(
-      padding: EdgeInsets.symmetric(
-        horizontal: SizeConfig.scaleWidth(context, 12),
-        vertical: SizeConfig.scaleHeight(context, 8),
-      ),
-      child: Row(
-        children: [
-          CircleAvatar(
-            radius: SizeConfig.scaleWidth(context, 18),
-            backgroundColor: s.color.withValues(alpha: 0.15),
-            child: Icon(
-              s.icon,
-              color: s.color,
-              size: SizeConfig.iconSize(context, 18),
-            ),
-          ),
-          SizedBox(width: SizeConfig.scaleWidth(context, 10)),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Text(
-                  s.title,
-                  style: TextStyle(
-                    fontSize: SizeConfig.fontSize(context, 10),
-                    fontWeight: FontWeight.w500,
-                    color: Colors.grey,
-                  ),
-                  overflow: TextOverflow.ellipsis,
-                ),
-                Text(
-                  s.value,
-                  style: TextStyle(
-                    fontSize: SizeConfig.fontSize(context, 18),
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildFilters(bool isMobile) {
+  Widget _buildToolbar(bool canEdit) {
     final List<String> catOptions = ['All', ..._categories];
-    final List<String> statusOptions = ['All', ..._statuses];
+    final statusLabels = ['All', ..._statuses];
+    final statusIndex = statusLabels.indexOf(_selectedStatusFilter);
 
-    final searchField = Expanded(
-      flex: isMobile ? 0 : 2,
-      child: TextField(
-        decoration: _filterInputDecoration(
-          context,
-          hintText: 'Search items or serial...',
-          prefixIcon: Icon(
-            Icons.search,
-            size: SizeConfig.iconSize(context, 20),
-          ),
-        ),
-        onChanged: (val) {
-          setState(() {
-            _searchQuery = val;
-          });
-        },
-      ),
-    );
-
-    final catDropdown = DropdownButtonFormField<String>(
-      value: _selectedCategoryFilter,
-      decoration: _filterInputDecoration(context, labelText: 'Category'),
-      dropdownColor: const Color(0xFF0B1224),
-      borderRadius: BorderRadius.circular(SizeConfig.scaleWidth(context, 6)),
-      items: catOptions
-          .map(
-            (c) => DropdownMenuItem(
-              value: c,
-              child: Text(
-                c,
-                style: TextStyle(fontSize: SizeConfig.fontSize(context, 13)),
-              ),
-            ),
-          )
-          .toList(),
-      onChanged: (val) {
-        if (val != null) {
-          setState(() {
-            _selectedCategoryFilter = val;
-          });
-        }
-      },
-    );
-
-    final statusDropdown = DropdownButtonFormField<String>(
-      value: _selectedStatusFilter,
-      decoration: _filterInputDecoration(context, labelText: 'Status'),
-      dropdownColor: const Color(0xFF0B1224),
-      borderRadius: BorderRadius.circular(SizeConfig.scaleWidth(context, 6)),
-      items: statusOptions
-          .map(
-            (s) => DropdownMenuItem(
-              value: s,
-              child: Text(
-                s,
-                style: TextStyle(fontSize: SizeConfig.fontSize(context, 13)),
-              ),
-            ),
-          )
-          .toList(),
-      onChanged: (val) {
-        if (val != null) {
-          setState(() {
-            _selectedStatusFilter = val;
-          });
-        }
-      },
-    );
-
-    if (isMobile) {
-      return Column(
-        spacing: SizeConfig.scaleHeight(context, 10),
-        children: [
-          Row(children: [searchField]),
-          Row(
-            spacing: SizeConfig.scaleWidth(context, 8),
+    return GridToolbar(
+      groups: [
+        if (canEdit)
+          GridToolbarGroup(
             children: [
-              Expanded(child: catDropdown),
-              Expanded(child: statusDropdown),
+              GridButton(
+                icon: Icons.add,
+                label: 'Add Item',
+                kind: GridButtonKind.primary,
+                onPressed: () => _addOrEdit(),
+              ),
             ],
           ),
-        ],
-      );
-    }
-
-    return Row(
-      spacing: SizeConfig.scaleWidth(context, 12),
-      children: [
-        searchField,
-        SizedBox(
-          width: SizeConfig.scaleWidth(context, 180),
-          child: catDropdown,
+        GridToolbarGroup(
+          children: [
+            ToolbarSearchField(
+              hint: 'Search items or serial…',
+              width: 240,
+              onChanged: (val) {
+                setState(() {
+                  _searchQuery = val;
+                });
+              },
+            ),
+            SizedBox(
+              width: 190,
+              height: 36,
+              child: DropdownButtonFormField<String>(
+                initialValue: _selectedCategoryFilter,
+                isDense: true,
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  isDense: true,
+                  prefixIcon: Icon(
+                    Icons.category_outlined,
+                    size: 17,
+                    color: GridPalette.muted,
+                  ),
+                  prefixIconConstraints: BoxConstraints(minWidth: 34),
+                  contentPadding: EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                ),
+                style: const TextStyle(fontSize: 13, color: GridPalette.text),
+                items: catOptions
+                    .map(
+                      (c) => DropdownMenuItem(
+                        value: c,
+                        child: Text(
+                          c == 'All' ? 'All categories' : c,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    )
+                    .toList(),
+                onChanged: (val) {
+                  if (val != null) {
+                    setState(() {
+                      _selectedCategoryFilter = val;
+                    });
+                  }
+                },
+              ),
+            ),
+          ],
         ),
-        SizedBox(
-          width: SizeConfig.scaleWidth(context, 150),
-          child: statusDropdown,
+        // Placed directly in the toolbar (not a GridToolbarGroup) so its
+        // horizontal scroller gets a bounded width.
+        SegmentTabs(
+          labels: statusLabels,
+          selected: statusIndex < 0 ? 0 : statusIndex,
+          counts: [
+            _items.length,
+            for (final s in _statuses) _countStatus(s),
+          ],
+          onSelected: (i) {
+            setState(() {
+              _selectedStatusFilter = statusLabels[i];
+            });
+          },
+        ),
+        GridToolbarGroup(
+          children: [
+            GridButton(
+              icon: Icons.refresh,
+              label: 'Refresh',
+              busy: _loading,
+              onPressed: _loading ? null : _load,
+            ),
+          ],
         ),
       ],
     );
   }
 
   Widget _buildBody(bool canEdit, bool canDelete) {
-    if (_loading) return const LoadingWidget();
+    if (_loading) return const GridLoadingState(message: 'Loading inventory…');
     if (_error != null && _items.isEmpty) {
-      return EmptyStateWidget(
+      return GridEmptyState(
         icon: Icons.error_outline,
         title: 'Could not load inventory',
-        description: _error!,
-        actionLabel: 'Retry',
-        onActionPressed: _load,
+        message: _error!,
+        color: GridPalette.danger,
+        action: GridButton(
+          icon: Icons.refresh,
+          label: 'Retry',
+          kind: GridButtonKind.primary,
+          onPressed: _load,
+        ),
       );
     }
 
     final filtered = _filteredItems;
     if (filtered.isEmpty) {
-      return const EmptyStateWidget(
+      return GridEmptyState(
         icon: Icons.inventory_2_outlined,
         title: 'No items match filters',
-        description: 'Try modifying your search or filters, or add a new item.',
+        message: 'Try modifying your search or filters, or add a new item.',
+        action: canEdit
+            ? GridButton(
+                icon: Icons.add,
+                label: 'Add Item',
+                kind: GridButtonKind.primary,
+                onPressed: () => _addOrEdit(),
+              )
+            : null,
       );
     }
 
-    return ListView.separated(
-      itemCount: filtered.length,
-      separatorBuilder: (ctx, index) =>
-          SizedBox(height: SizeConfig.scaleHeight(context, 8)),
-      itemBuilder: (ctx, idx) {
-        final item = filtered[idx];
-        final id = item['id'] as int;
-        final name = (item['itemName'] ?? '').toString();
-        final category = (item['category'] ?? '').toString();
-        final serial = (item['serialNumber'] ?? 'N/A').toString();
-        final status = (item['status'] ?? 'Available').toString();
-        final assignedName = (item['assignedToName'] ?? 'Unassigned')
-            .toString();
-        final notes = (item['notes'] ?? '').toString();
+    return SectionCard(
+      title: 'Items',
+      subtitle: filtered.length == _items.length
+          ? '${_items.length} item(s)'
+          : '${filtered.length} of ${_items.length} item(s) shown',
+      icon: Icons.list_alt_outlined,
+      expandChild: true,
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+      child: RefreshIndicator(
+        onRefresh: _load,
+        child: ListView.separated(
+          itemCount: filtered.length,
+          separatorBuilder: (ctx, index) =>
+              const Divider(height: 1, thickness: 1, color: GridPalette.border),
+          itemBuilder: (ctx, idx) =>
+              _buildItemRow(filtered[idx], canEdit, canDelete),
+        ),
+      ),
+    );
+  }
 
-        return GlassContainer(
-          padding: EdgeInsets.symmetric(
-            horizontal: SizeConfig.scaleWidth(context, 16),
-            vertical: SizeConfig.scaleHeight(context, 8),
-          ),
-          child: ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: Icon(
+  Widget _buildItemRow(
+    Map<String, dynamic> item,
+    bool canEdit,
+    bool canDelete,
+  ) {
+    final id = item['id'] as int;
+    final name = (item['itemName'] ?? '').toString();
+    final category = (item['category'] ?? '').toString();
+    final serial = (item['serialNumber'] ?? 'N/A').toString();
+    final status = (item['status'] ?? 'Available').toString();
+    final assignedName = (item['assignedToName'] ?? 'Unassigned').toString();
+    final notes = (item['notes'] ?? '').toString();
+    final unassigned = assignedName == 'Unassigned';
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: GridPalette.accent.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Icon(
               category == 'Software License'
                   ? Icons.key_outlined
                   : Icons.computer_outlined,
-              color: AppColors.brandGreen,
-              size: SizeConfig.iconSize(context, 24),
+              color: GridPalette.accent,
+              size: 19,
             ),
-            title: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    name,
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: SizeConfig.fontSize(context, 14),
-                    ),
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                Container(
-                  padding: EdgeInsets.symmetric(
-                    horizontal: SizeConfig.scaleWidth(context, 8),
-                    vertical: SizeConfig.scaleHeight(context, 3),
-                  ),
-                  decoration: BoxDecoration(
-                    color: _statusColor(status).withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(
-                      SizeConfig.scaleWidth(context, 6),
-                    ),
-                    border: Border.all(
-                      color: _statusColor(status).withValues(alpha: 0.3),
-                      width: SizeConfig.scaleWidth(context, 1),
-                    ),
-                  ),
-                  child: Text(
-                    status,
-                    style: TextStyle(
-                      color: _statusColor(status),
-                      fontSize: SizeConfig.fontSize(context, 10),
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            subtitle: Column(
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
-                SizedBox(height: SizeConfig.scaleHeight(context, 4)),
-                Text(
-                  'Category: $category  \u2022  Serial: $serial',
-                  style: TextStyle(fontSize: SizeConfig.fontSize(context, 12)),
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        name,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: GridPalette.text,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    StatusBadge(
+                      label: status,
+                      color: _statusColor(status),
+                      dot: true,
+                    ),
+                  ],
                 ),
+                const SizedBox(height: 4),
                 Text(
-                  'Assigned to: $assignedName',
-                  style: TextStyle(
-                    fontSize: SizeConfig.fontSize(context, 11),
-                    fontWeight: FontWeight.w500,
-                    color: assignedName == 'Unassigned'
-                        ? Colors.grey
-                        : AppColors.brandGreen,
-                  ),
+                  '$category  •  Serial: $serial',
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12, color: GridPalette.muted),
+                ),
+                const SizedBox(height: 2),
+                Row(
+                  children: [
+                    Icon(
+                      unassigned
+                          ? Icons.person_off_outlined
+                          : Icons.person_outline,
+                      size: 13,
+                      color: unassigned ? GridPalette.faint : GridPalette.info,
+                    ),
+                    const SizedBox(width: 4),
+                    Flexible(
+                      child: Text(
+                        unassigned ? 'Unassigned' : 'Assigned to $assignedName',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                          color: unassigned
+                              ? GridPalette.faint
+                              : GridPalette.text,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
                 if (notes.isNotEmpty) ...[
-                  SizedBox(height: SizeConfig.scaleHeight(context, 4)),
+                  const SizedBox(height: 4),
                   Text(
-                    'Notes: $notes',
+                    notes,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: SizeConfig.fontSize(context, 11),
+                    style: const TextStyle(
+                      fontSize: 12,
                       fontStyle: FontStyle.italic,
-                      color: Colors.grey,
+                      color: GridPalette.faint,
                     ),
                   ),
                 ],
               ],
             ),
-            trailing: canEdit
-                ? Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        icon: Icon(
-                          Icons.edit_outlined,
-                          size: SizeConfig.iconSize(context, 18),
-                        ),
-                        onPressed: () => _addOrEdit(item),
-                        tooltip: 'Edit item',
-                      ),
-                      if (canDelete)
-                        IconButton(
-                          icon: Icon(
-                            Icons.delete_outline,
-                            size: SizeConfig.iconSize(context, 18),
-                            color: AppColors.priorityHigh,
-                          ),
-                          onPressed: () => _delete(id),
-                          tooltip: 'Delete item',
-                        ),
-                    ],
-                  )
-                : null,
           ),
-        );
-      },
+          if (canEdit) ...[
+            const SizedBox(width: 8),
+            IconButton(
+              icon: const Icon(
+                Icons.edit_outlined,
+                size: 18,
+                color: GridPalette.muted,
+              ),
+              onPressed: () => _addOrEdit(item),
+              tooltip: 'Edit item',
+            ),
+            if (canDelete)
+              IconButton(
+                icon: const Icon(
+                  Icons.delete_outline,
+                  size: 18,
+                  color: GridPalette.danger,
+                ),
+                onPressed: () => _delete(id),
+                tooltip: 'Delete item',
+              ),
+          ],
+        ],
+      ),
     );
   }
-}
-
-class _StatItem {
-  final String title;
-  final String value;
-  final IconData icon;
-  final Color color;
-
-  _StatItem(this.title, this.value, this.icon, this.color);
 }
 
 class _InventoryDialog extends StatefulWidget {
@@ -849,29 +755,8 @@ class _InventoryDialogState extends State<_InventoryDialog> {
     BuildContext context, {
     required String labelText,
   }) {
-    final border = OutlineInputBorder(
-      borderRadius: BorderRadius.circular(SizeConfig.scaleWidth(context, 6)),
-      borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.16)),
-    );
-
-    return InputDecoration(
-      labelText: labelText,
-      isDense: true,
-      contentPadding: EdgeInsets.symmetric(
-        vertical: SizeConfig.scaleHeight(context, 12),
-        horizontal: SizeConfig.scaleWidth(context, 12),
-      ),
-      filled: true,
-      fillColor: Colors.white.withValues(alpha: 0.03),
-      enabledBorder: border,
-      border: border,
-      focusedBorder: border.copyWith(
-        borderSide: BorderSide(
-          color: AppColors.brandGreen.withValues(alpha: 0.7),
-          width: SizeConfig.scaleWidth(context, 1.2),
-        ),
-      ),
-    );
+    // Borders, fill and focus colour come from GridPageTheme.
+    return InputDecoration(labelText: labelText, isDense: true);
   }
 
   Future<void> _save() async {

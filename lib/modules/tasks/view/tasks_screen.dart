@@ -5,11 +5,9 @@ import 'package:file_saver/file_saver.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
-import 'package:vfxpick_pipeline/shared/widgets/custom_text_field.dart';
 import 'package:vfxpick_pipeline/shared/widgets/dynamic_data_table.dart';
 import 'package:vfxpick_pipeline/shared/widgets/filter_icon.dart';
 
-import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/utils/excel_date_utils.dart';
 import '../../../core/utils/grid_filter_utils.dart';
@@ -18,9 +16,7 @@ import '../../../core/models/domain_models.dart';
 import '../../../core/models/shot_model.dart';
 import '../../../core/services/team_service.dart';
 import '../../../shared/widgets/custom_dropdown.dart';
-import '../../../shared/widgets/empty_state_widget.dart';
-import '../../../shared/widgets/glass_container.dart';
-import '../../../shared/widgets/loading_widget.dart';
+import '../../../shared/widgets/module_ui.dart';
 import '../../../shared/widgets/shot_chat_dialog.dart';
 import '../../auth/controller/auth_controller.dart';
 import '../controller/tasks_controller.dart';
@@ -86,187 +82,226 @@ class _TasksScreenState extends State<TasksScreen> {
   Widget build(BuildContext context) {
     final controller = context.watch<TaskController>();
     if (_isArtist) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _actionBar(controller),
-          SizedBox(height: SizeConfig.scaleHeight(context, 12)),
-          Expanded(
-            child: _ArtistPortal(
-              controller: controller,
-              showCellBorders: _showCellBorders,
-            ),
-          ),
-        ],
+      final shots = controller.artistShots;
+      return ModulePage(
+        scrollable: false,
+        header: GridPageHeader(
+          title: 'My Tasks',
+          icon: Icons.task_alt_outlined,
+          subtitle: controller.isLoading && shots.isEmpty
+              ? 'Loading…'
+              : 'Shots assigned to you',
+          stats: shots.isEmpty ? const [] : _taskStats(shots, artist: true),
+        ),
+        toolbar: _actionBar(controller),
+        child: _ArtistPortal(
+          controller: controller,
+          showCellBorders: _showCellBorders,
+        ),
       );
     }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _importActions(context, controller),
-        SizedBox(height: SizeConfig.scaleHeight(context, 12)),
-        Expanded(
-          child: RefreshIndicator(
-            onRefresh: () => controller.loadDepartmentShots(
-              department: controller.selectedDepartment,
+    final shots = controller.departmentShots;
+    return ModulePage(
+      scrollable: false,
+      header: GridPageHeader(
+        title: 'Tasks',
+        icon: Icons.assignment_outlined,
+        subtitle: controller.isLoading && shots.isEmpty
+            ? 'Loading…'
+            : _scopeLabel(controller),
+        stats: shots.isEmpty ? const [] : _taskStats(shots),
+      ),
+      toolbar: _importActions(context, controller),
+      child: RefreshIndicator(
+        onRefresh: () => controller.loadDepartmentShots(
+          department: controller.selectedDepartment,
+        ),
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.only(bottom: 8),
+          children: [
+            _DepartmentView(
+              key: _departmentViewKey,
+              controller: controller,
+              showCellBorders: _showCellBorders,
+              onFiltersChanged: () => setState(() {}),
             ),
-            child: ListView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: EdgeInsets.only(
-                bottom: SizeConfig.scaleHeight(context, 24),
+            if (_isAdmin) ...[
+              const SizedBox(height: 16),
+              _ProductionView(
+                controller: controller,
+                showCellBorders: _showCellBorders,
               ),
-              children: [
-                _DepartmentView(
-                  key: _departmentViewKey,
-                  controller: controller,
-                  showCellBorders: _showCellBorders,
-                  onFiltersChanged: () => setState(() {}),
-                ),
-                if (_isAdmin) ...[
-                  SizedBox(height: SizeConfig.scaleHeight(context, 24)),
-                  _ProductionView(
-                    controller: controller,
-                    showCellBorders: _showCellBorders,
-                  ),
-                ],
-              ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// "Department · Client · Show" line for the page header.
+  String _scopeLabel(TaskController controller) {
+    const all = TaskController.allOption;
+    final dept = controller.selectedDepartment;
+    final client = controller.clients
+        .where((c) => c.clientId == controller.selectedClientId)
+        .firstOrNull;
+    final show = controller.shows
+        .where((s) => s.showId == controller.selectedShowId)
+        .firstOrNull;
+    return [
+      dept == null || dept == all ? 'All departments' : dept,
+      client?.clientName ?? 'All clients',
+      show?.showName ?? 'All shows',
+    ].join('  ·  ');
+  }
+
+  /// Live numbers for the page header, computed from the loaded shots.
+  List<GridStat> _taskStats(List<ShotModel> shots, {bool artist = false}) {
+    var inProgress = 0;
+    var awaitingQc = 0;
+    var feedback = 0;
+    var approved = 0;
+    var unassigned = 0;
+    var overdue = 0;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    for (final s in shots) {
+      final artistStatus = s.artistStatus.trim().toLowerCase();
+      final supStatus = (s.supervisorStatus ?? '').trim().toLowerCase();
+      if (artistStatus.contains('progress')) inProgress++;
+      if (artistStatus == 'awaiting qc' || supStatus == 'awaiting qc') {
+        awaitingQc++;
+      }
+      if (supStatus == 'feedback') feedback++;
+      final isApproved = supStatus == 'approved';
+      if (isApproved) approved++;
+      if ((s.artistName ?? '').trim().isEmpty) unassigned++;
+      final due = s.artistEta;
+      if (due != null &&
+          !isApproved &&
+          s.completeDate == null &&
+          DateTime(due.year, due.month, due.day).isBefore(today)) {
+        overdue++;
+      }
+    }
+    return [
+      GridStat(
+        label: artist ? 'assigned' : 'shots',
+        value: '${shots.length}',
+        icon: Icons.movie_outlined,
+      ),
+      GridStat(
+        label: 'in progress',
+        value: '$inProgress',
+        color: GridPalette.info,
+        icon: Icons.play_circle_outline,
+      ),
+      GridStat(
+        label: 'awaiting QC',
+        value: '$awaitingQc',
+        color: GridPalette.warning,
+        icon: Icons.hourglass_top_outlined,
+      ),
+      if (artist)
+        GridStat(
+          label: 'feedback',
+          value: '$feedback',
+          color: feedback > 0 ? GridPalette.warning : GridPalette.muted,
+          icon: Icons.rate_review_outlined,
+          highlight: feedback > 0,
+          tooltip: 'Supervisor sent feedback on these shots',
+        )
+      else
+        GridStat(
+          label: 'unassigned',
+          value: '$unassigned',
+          color: unassigned > 0 ? GridPalette.warning : GridPalette.muted,
+          icon: Icons.person_off_outlined,
+          tooltip: 'Shots with no artist',
+        ),
+      GridStat(
+        label: 'approved',
+        value: '$approved',
+        color: GridPalette.accent,
+        icon: Icons.verified_outlined,
+      ),
+      GridStat(
+        label: 'overdue',
+        value: '$overdue',
+        color: overdue > 0 ? GridPalette.danger : GridPalette.muted,
+        icon: Icons.schedule,
+        highlight: overdue > 0,
+        tooltip: 'Artist ETA has passed and the shot is not complete',
+      ),
+    ];
+  }
+
+  Widget _actionBar(TaskController controller) {
+    return GridToolbar(
+      groups: [
+        GridToolbarGroup(
+          children: [
+            GridButton(
+              icon: Icons.download_outlined,
+              label: 'Export Excel',
+              kind: GridButtonKind.primary,
+              busy: _isExporting,
+              onPressed: () => _exportAsExcel(controller),
             ),
-          ),
+          ],
+        ),
+        GridToolbarGroup(
+          children: [
+            GridButton(
+              icon: Icons.border_all,
+              label: 'Cell borders',
+              kind: GridButtonKind.toggle,
+              selected: _showCellBorders,
+              onPressed: () =>
+                  setState(() => _showCellBorders = !_showCellBorders),
+            ),
+          ],
         ),
       ],
     );
   }
 
-  Widget _actionBar(TaskController controller) {
-    return GlassContainer(
-      padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 12)),
-      child: Wrap(
-        spacing: SizeConfig.scaleWidth(context, 12),
-        runSpacing: SizeConfig.scaleHeight(context, 12),
-        children: [
-          ElevatedButton.icon(
-            onPressed: _isExporting ? null : () => _exportAsExcel(controller),
-            icon: _isExporting
-                ? SizedBox(
-                    width: SizeConfig.scaleWidth(context, 14),
-                    height: SizeConfig.scaleHeight(context, 14),
-                    child: const CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Colors.white,
-                    ),
-                  )
-                : const Icon(Icons.download_outlined),
-            label: const Text('Export Excel'),
-          ),
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-              fixedSize: Size(
-                SizeConfig.scaleWidth(context, 130),
-                MediaQuery.of(context).size.height * 45 / 768,
-              ),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(
-                  SizeConfig.scaleWidth(context, 0),
-                ),
-              ),
-            ),
-            onPressed: () =>
-                setState(() => _showCellBorders = !_showCellBorders),
-            icon: SizedBox(),
-            label: const Text('Cell Borders'),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _importActions(BuildContext context, TaskController controller) {
-    return Wrap(
-      alignment: WrapAlignment.start,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      spacing: SizeConfig.scaleWidth(context, 12),
-      runSpacing: SizeConfig.scaleHeight(context, 12),
-      children: [
-        ElevatedButton.icon(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.brandGreen,
-            foregroundColor: Colors.white,
-            fixedSize: Size(
-              SizeConfig.scaleWidth(context, 160),
-              MediaQuery.of(context).size.height * 40 / 768,
+    final filtered = _departmentViewKey.currentState?.hasActiveFilters == true;
+    return GridToolbar(
+      groups: [
+        GridToolbarGroup(
+          children: [
+            GridButton(
+              icon: Icons.download_outlined,
+              label: 'Export Excel',
+              kind: GridButtonKind.primary,
+              busy: _isExporting,
+              onPressed: () => _exportAsExcel(controller),
             ),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(
-                SizeConfig.scaleWidth(context, 2),
-              ),
-            ),
-          ),
-          onPressed: _isExporting ? null : () => _exportAsExcel(controller),
-          icon: _isExporting
-              ? const SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    color: Colors.white,
-                  ),
-                )
-              : const Icon(Icons.download_outlined),
-          label: const Text('Export Excel'),
+          ],
         ),
-        OutlinedButton.icon(
-          style: OutlinedButton.styleFrom(
-            fixedSize: Size(
-              SizeConfig.scaleWidth(context, 130),
-              MediaQuery.of(context).size.height * 40 / 768,
+        GridToolbarGroup(
+          children: [
+            GridButton(
+              icon: filtered ? Icons.filter_alt : Icons.filter_alt_outlined,
+              label: 'Filters',
+              kind: GridButtonKind.toggle,
+              selected: filtered,
+              tooltip: 'Department, client, show and column filters',
+              onPressed: () =>
+                  _departmentViewKey.currentState?.openFilterDialog(context),
             ),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(
-                SizeConfig.scaleWidth(context, 2),
-              ),
+            GridButton(
+              icon: Icons.border_all,
+              label: 'Cell borders',
+              kind: GridButtonKind.toggle,
+              selected: _showCellBorders,
+              onPressed: () =>
+                  setState(() => _showCellBorders = !_showCellBorders),
             ),
-          ),
-          onPressed: () =>
-              _departmentViewKey.currentState?.openFilterDialog(context),
-          icon: Icon(
-            Icons.filter_alt_outlined,
-            size: SizeConfig.iconSize(context, 18),
-            color: _departmentViewKey.currentState?.hasActiveFilters == true
-                ? AppColors.brandGreen
-                : null,
-          ),
-          label: const Text('Filter'),
-        ),
-        OutlinedButton.icon(
-          style: OutlinedButton.styleFrom(
-            fixedSize: Size(
-              SizeConfig.scaleWidth(context, 150),
-              MediaQuery.of(context).size.height * 40 / 768,
-            ),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(
-                SizeConfig.scaleWidth(context, 2),
-              ),
-            ),
-            foregroundColor: _showCellBorders ? AppColors.brandGreen : null,
-            side: BorderSide(
-              color: _showCellBorders
-                  ? AppColors.brandGreen
-                  : Theme.of(context).colorScheme.outlineVariant,
-            ),
-          ),
-          onPressed: () => setState(() => _showCellBorders = !_showCellBorders),
-          icon: Icon(
-            Icons.border_all,
-            size: SizeConfig.iconSize(context, 18),
-            color: _showCellBorders ? AppColors.brandGreen : null,
-          ),
-          label: Text(
-            'Cell Borders',
-            style: TextStyle(
-              color: !_showCellBorders ? AppColors.brandGreen : Colors.white,
-            ),
-          ),
+          ],
         ),
       ],
     );
@@ -372,7 +407,7 @@ Widget _tasksPaginationBar(
       children: [
         Text(
           '$start–$end of $totalRows',
-          style: Theme.of(context).textTheme.bodySmall,
+          style: const TextStyle(fontSize: 12, color: GridPalette.muted),
         ),
         const SizedBox(width: 4),
         IconButton(
@@ -445,15 +480,16 @@ class _ArtistPortalState extends State<_ArtistPortal> {
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
+    // ModulePage(scrollable: false) gives this widget a bounded height.
     if (controller.isLoading && controller.artistShots.isEmpty) {
-      return const LoadingWidget(message: 'Loading your tasks...');
+      return const GridLoadingState(message: 'Loading your tasks…');
     }
 
     if (controller.artistShots.isEmpty) {
-      return const EmptyStateWidget(
+      return const GridEmptyState(
         icon: Icons.task_alt_outlined,
         title: 'No tasks assigned',
-        description: 'Shots assigned to you will appear here.',
+        message: 'Shots assigned to you will appear here.',
       );
     }
 
@@ -499,57 +535,58 @@ class _ArtistPortalState extends State<_ArtistPortal> {
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
         children: [
-          GlassContainer(
-            padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 10)),
-            borderRadius: SizeConfig.scaleWidth(context, 2),
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final searchWidth = constraints.maxWidth < 320
-                    ? constraints.maxWidth
-                    : SizeConfig.scaleWidth(context, 260);
-                return Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  spacing: SizeConfig.scaleWidth(context, 10),
-                  runSpacing: SizeConfig.scaleHeight(context, 10),
-                  children: [
-                    SizedBox(
-                      width: searchWidth,
-                      child: CustomTextField(
-                        onChanged: (v) => setState(() {
-                          _shotIdFilter = v;
-                          _showFilter = v;
-                        }),
-                        labelText: 'Search shot / show',
-                        suffixIcon: Icons.search,
-                      ),
-                    ),
-                    ElevatedButton(
-                      onPressed: () {
-                        setState(() {
-                          _artistPage = 0;
-                          _shotIdFilter = '';
-                          _showFilter = '';
-                          _framesFilter = '';
-                          _clientStatusFilter = '';
-                          _artistStatusFilter = '';
-                          _supervisorStatusFilter = '';
-                          _artistEtaFilter = '';
-                          _clientEtaFilter = '';
-                        });
-                      },
-                      child: const Text('Clear Filters'),
-                    ),
-                  ],
-                );
-              },
-            ),
-          ),
-          SizedBox(height: SizeConfig.scaleHeight(context, 8)),
-          GlassContainer(
-            padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 0)),
+          SectionCard(
+            title: 'Assigned shots',
+            subtitle: filteredShots.length == controller.artistShots.length
+                ? '${controller.artistShots.length} shots'
+                : '${filteredShots.length} of '
+                      '${controller.artistShots.length} shots shown',
+            icon: Icons.view_list_outlined,
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
             child: Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final searchWidth = constraints.maxWidth < 320
+                        ? constraints.maxWidth
+                        : 260.0;
+                    return Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        ToolbarSearchField(
+                          width: searchWidth,
+                          hint: 'Search shot / show',
+                          onChanged: (v) => setState(() {
+                            _shotIdFilter = v;
+                            _showFilter = v;
+                          }),
+                        ),
+                        GridButton(
+                          icon: Icons.filter_alt_off_outlined,
+                          label: 'Clear filters',
+                          onPressed: () {
+                            setState(() {
+                              _artistPage = 0;
+                              _shotIdFilter = '';
+                              _showFilter = '';
+                              _framesFilter = '';
+                              _clientStatusFilter = '';
+                              _artistStatusFilter = '';
+                              _supervisorStatusFilter = '';
+                              _artistEtaFilter = '';
+                              _clientEtaFilter = '';
+                            });
+                          },
+                        ),
+                      ],
+                    );
+                  },
+                ),
+                const SizedBox(height: 8),
                 _tasksPaginationBar(
                   context,
                   _artistPage,
@@ -885,15 +922,21 @@ class _DepartmentViewState extends State<_DepartmentView> {
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
+    // This view lives inside a ListView, so give the states a fixed height.
     if (controller.isLoading && controller.departmentShots.isEmpty) {
-      return const LoadingWidget(message: 'Loading shots...');
+      return const SizedBox(
+        height: 360,
+        child: GridLoadingState(message: 'Loading shots…'),
+      );
     }
     if (controller.departmentShots.isEmpty) {
-      return const EmptyStateWidget(
-        icon: Icons.task_outlined,
-
-        title: 'No shots',
-        description: 'No shots are present in this department yet.',
+      return const SizedBox(
+        height: 360,
+        child: GridEmptyState(
+          icon: Icons.task_outlined,
+          title: 'No shots',
+          message: 'No shots are present in this department yet.',
+        ),
       );
     }
 
@@ -996,19 +1039,25 @@ class _DepartmentViewState extends State<_DepartmentView> {
         })
         .toList(growable: false);
 
+    final total = cachedRows.length;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 12)),
-          child: Text(
-            'Task Management',
-            style: Theme.of(context).textTheme.titleLarge
-                ?.copyWith(fontWeight: FontWeight.bold),
-          ),
-        ),
-        GlassContainer(
-          padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 8)),
+        SectionCard(
+          title: 'Task Management',
+          subtitle:
+              '${controller.selectedDepartment ?? 'All departments'}  ·  '
+              '${rows.length == total ? '$total shots' : '${rows.length} of $total shots shown'}',
+          icon: Icons.grid_view_outlined,
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+          actions: [
+            if (_hasActiveFilters)
+              const StatusBadge(
+                label: 'Filtered',
+                color: GridPalette.accent,
+                icon: Icons.filter_alt,
+              ),
+          ],
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -1654,33 +1703,21 @@ class _ProductionViewState extends State<_ProductionView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
-          padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 12)),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Production Management',
-                      style: Theme.of(context).textTheme.titleLarge
-                          ?.copyWith(fontWeight: FontWeight.bold),
-                    ),
-                    SizedBox(height: SizeConfig.scaleHeight(context, 4)),
-                    Text(
-                      '${controller.selectedDepartment ?? 'Selected department'} — '
-                      'mapped from the task grid',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        GlassContainer(
-          padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 8)),
+        SectionCard(
+          title: 'Production Management',
+          subtitle:
+              '${controller.selectedDepartment ?? 'Selected department'} — '
+              'mapped from the task grid',
+          icon: Icons.factory_outlined,
+          iconColor: GridPalette.info,
+          padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+          actions: [
+            StatusBadge(
+              label: '${rows.length} rows',
+              color: GridPalette.info,
+              dot: true,
+            ),
+          ],
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -2411,7 +2448,7 @@ class _FilterDialogState extends State<_FilterDialog> {
         ElevatedButton(
           onPressed: _apply,
           style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.brandGreen,
+            backgroundColor: GridPalette.accent,
             foregroundColor: Colors.white,
           ),
           child: const Text('Apply'),
@@ -2434,10 +2471,10 @@ class _FilterDialogState extends State<_FilterDialog> {
         ),
         decoration: BoxDecoration(
           color: isExpanded
-              ? AppColors.brandGreen.withValues(alpha: 0.08)
+              ? GridPalette.accent.withValues(alpha: 0.08)
               : null,
           border: Border(
-            bottom: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
+            bottom: BorderSide(color: GridPalette.border),
           ),
         ),
         child: Row(
@@ -2463,7 +2500,7 @@ class _FilterDialogState extends State<_FilterDialog> {
                   vertical: SizeConfig.scaleHeight(context, 2),
                 ),
                 decoration: BoxDecoration(
-                  color: AppColors.brandGreen,
+                  color: GridPalette.accent,
                   borderRadius: BorderRadius.circular(
                     SizeConfig.scaleWidth(context, 10),
                   ),
@@ -2507,12 +2544,12 @@ class _FilterDialogState extends State<_FilterDialog> {
             ),
             selected: isSelected,
             onSelected: (_) => onToggle(item),
-            selectedColor: AppColors.brandGreen,
+            selectedColor: GridPalette.accent,
             checkmarkColor: Colors.white,
             side: BorderSide(
               color: isSelected
-                  ? AppColors.brandGreen
-                  : Colors.white.withValues(alpha: 0.2),
+                  ? GridPalette.accent
+                  : GridPalette.borderStrong,
             ),
             materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
             visualDensity: VisualDensity.compact,
@@ -2586,12 +2623,12 @@ class _FilterDialogState extends State<_FilterDialog> {
                   showCheckmark: false,
                   selected: isSelected,
                   onSelected: (_) => onSelect(item),
-                  selectedColor: AppColors.brandGreen,
+                  selectedColor: GridPalette.accent,
                   checkmarkColor: Colors.white,
                   side: BorderSide(
                     color: isSelected
-                        ? AppColors.brandGreen
-                        : Colors.white.withValues(alpha: 0.2),
+                        ? GridPalette.accent
+                        : GridPalette.borderStrong,
                   ),
                   materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   visualDensity: VisualDensity.compact,
