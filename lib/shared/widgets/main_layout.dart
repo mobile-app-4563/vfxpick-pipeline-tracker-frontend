@@ -60,7 +60,8 @@ class _MainLayoutState extends State<MainLayout> {
     return Stack(
       fit: StackFit.expand,
       children: [
-        if (builder == null) KeyedSubtree(key: const ValueKey('route'), child: widget.child),
+        if (builder == null)
+          KeyedSubtree(key: const ValueKey('route'), child: widget.child),
         for (final entry in _keptPages.entries)
           _KeptAlivePage(
             key: ValueKey('host:${entry.key}'),
@@ -169,6 +170,7 @@ class _MainLayoutState extends State<MainLayout> {
                       : AppColors.lightTextPrimary,
                 ),
               ),
+              // title: SizedBox(),
               actions: isMobile
                   ? [
                       Stack(

@@ -85,7 +85,10 @@ class GridPageTheme extends StatelessWidget {
         filled: true,
         fillColor: const Color(0xFF0B1220),
         isDense: true,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 12,
+          vertical: 11,
+        ),
         hintStyle: const TextStyle(color: GridPalette.faint),
         labelStyle: const TextStyle(color: GridPalette.muted),
         border: input(GridPalette.borderStrong),
@@ -107,7 +110,11 @@ class GridPageTheme extends StatelessWidget {
           fontWeight: FontWeight.w700,
           color: GridPalette.text,
         ),
-        contentTextStyle: const TextStyle(fontSize: 14, color: GridPalette.muted, height: 1.4),
+        contentTextStyle: const TextStyle(
+          fontSize: 14,
+          color: GridPalette.muted,
+          height: 1.4,
+        ),
       ),
       popupMenuTheme: PopupMenuThemeData(
         color: GridPalette.surfaceHigh,
@@ -145,7 +152,10 @@ class GridPageTheme extends StatelessWidget {
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
         backgroundColor: GridPalette.surfaceHigh,
-        contentTextStyle: const TextStyle(color: GridPalette.text, fontSize: 13),
+        contentTextStyle: const TextStyle(
+          color: GridPalette.text,
+          fontSize: 13,
+        ),
         actionTextColor: GridPalette.accent,
         width: 560,
         shape: RoundedRectangleBorder(
@@ -158,7 +168,8 @@ class GridPageTheme extends StatelessWidget {
         thickness: WidgetStateProperty.all(8),
         radius: const Radius.circular(8),
         thumbColor: WidgetStateProperty.resolveWith(
-          (s) => s.contains(WidgetState.hovered) || s.contains(WidgetState.dragged)
+          (s) =>
+              s.contains(WidgetState.hovered) || s.contains(WidgetState.dragged)
               ? const Color(0x88FFFFFF)
               : const Color(0x44FFFFFF),
         ),
@@ -215,6 +226,7 @@ class GridPageHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final compact = MediaQuery.sizeOf(context).width < 900;
     final titleBlock = Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
       mainAxisSize: MainAxisSize.min,
       children: [
         Container(
@@ -246,7 +258,10 @@ class GridPageHeader extends StatelessWidget {
                 Text(
                   subtitle!,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 12.5, color: GridPalette.muted),
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    color: GridPalette.muted,
+                  ),
                 ),
             ],
           ),
@@ -261,15 +276,21 @@ class GridPageHeader extends StatelessWidget {
           titleBlock,
           if (statWidgets.isNotEmpty || trailing.isNotEmpty) ...[
             const SizedBox(height: 10),
-            Wrap(spacing: 8, runSpacing: 8, children: [...statWidgets, ...trailing]),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [...statWidgets, ...trailing],
+            ),
           ],
         ],
       );
     }
     return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        Flexible(child: titleBlock),
-        const SizedBox(width: 24),
+        // Flexible(child: titleBlock),
+        // const SizedBox(width: 24),
         Expanded(
           child: Wrap(
             alignment: WrapAlignment.end,
@@ -320,11 +341,16 @@ class _StatPill extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 6),
-          Text(stat.label, style: const TextStyle(fontSize: 12, color: GridPalette.muted)),
+          Text(
+            stat.label,
+            style: const TextStyle(fontSize: 12, color: GridPalette.muted),
+          ),
         ],
       ),
     );
-    return stat.tooltip == null ? pill : Tooltip(message: stat.tooltip!, child: pill);
+    return stat.tooltip == null
+        ? pill
+        : Tooltip(message: stat.tooltip!, child: pill);
   }
 }
 
@@ -343,7 +369,11 @@ class GridToolbar extends StatelessWidget {
         children.add(
           const SizedBox(
             height: 26,
-            child: VerticalDivider(width: 17, thickness: 1, color: GridPalette.border),
+            child: VerticalDivider(
+              width: 17,
+              thickness: 1,
+              color: GridPalette.border,
+            ),
           ),
         );
       }
@@ -424,9 +454,15 @@ class GridButton extends StatelessWidget {
         GridPalette.danger.withValues(alpha: 0.45),
       ),
       GridButtonKind.toggle => (
-        selected ? GridPalette.accent.withValues(alpha: 0.16) : Colors.transparent,
-        selected ? GridPalette.accent : (enabled ? GridPalette.text : GridPalette.faint),
-        selected ? GridPalette.accent.withValues(alpha: 0.6) : GridPalette.borderStrong,
+        selected
+            ? GridPalette.accent.withValues(alpha: 0.16)
+            : Colors.transparent,
+        selected
+            ? GridPalette.accent
+            : (enabled ? GridPalette.text : GridPalette.faint),
+        selected
+            ? GridPalette.accent.withValues(alpha: 0.6)
+            : GridPalette.borderStrong,
       ),
       GridButtonKind.normal => (
         Colors.transparent,
@@ -461,12 +497,19 @@ class GridButton extends StatelessWidget {
               const SizedBox(width: 8),
               Text(
                 label,
-                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: fg),
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                  color: fg,
+                ),
               ),
               if (count > 0) ...[
                 const SizedBox(width: 8),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 1,
+                  ),
                   decoration: BoxDecoration(
                     color: kind == GridButtonKind.primary
                         ? Colors.white.withValues(alpha: 0.25)
@@ -478,7 +521,9 @@ class GridButton extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 11,
                       fontWeight: FontWeight.w700,
-                      color: kind == GridButtonKind.primary ? Colors.white : GridPalette.accent,
+                      color: kind == GridButtonKind.primary
+                          ? Colors.white
+                          : GridPalette.accent,
                     ),
                   ),
                 ),
@@ -544,7 +589,10 @@ class GridMenuButton extends StatelessWidget {
                   ? null
                   : Text(
                       entries[i].description!,
-                      style: const TextStyle(fontSize: 11.5, color: GridPalette.muted),
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: GridPalette.muted,
+                      ),
                     ),
             ),
           ),
@@ -564,7 +612,11 @@ class GridMenuButton extends StatelessWidget {
 /// A removable chip describing one active filter.
 @immutable
 class ActiveFilter {
-  const ActiveFilter({required this.label, required this.value, required this.onRemove});
+  const ActiveFilter({
+    required this.label,
+    required this.value,
+    required this.onRemove,
+  });
   final String label;
   final String value;
   final VoidCallback onRemove;
@@ -600,7 +652,10 @@ class ActiveFilterBar extends StatelessWidget {
               children: [
                 Icon(Icons.filter_alt, size: 15, color: GridPalette.accent),
                 SizedBox(width: 4),
-                Text('Filtered by', style: TextStyle(fontSize: 12, color: GridPalette.muted)),
+                Text(
+                  'Filtered by',
+                  style: TextStyle(fontSize: 12, color: GridPalette.muted),
+                ),
               ],
             ),
           ),
@@ -609,7 +664,9 @@ class ActiveFilterBar extends StatelessWidget {
               visualDensity: VisualDensity.compact,
               materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
               backgroundColor: GridPalette.accent.withValues(alpha: 0.1),
-              side: BorderSide(color: GridPalette.accent.withValues(alpha: 0.4)),
+              side: BorderSide(
+                color: GridPalette.accent.withValues(alpha: 0.4),
+              ),
               label: Text.rich(
                 TextSpan(
                   children: [
@@ -619,7 +676,10 @@ class ActiveFilterBar extends StatelessWidget {
                     ),
                     TextSpan(
                       text: f.value,
-                      style: const TextStyle(color: GridPalette.text, fontWeight: FontWeight.w600),
+                      style: const TextStyle(
+                        color: GridPalette.text,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ],
                 ),
@@ -653,11 +713,20 @@ class GridLoadingState extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(children: [
-            const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
-            const SizedBox(width: 10),
-            Text(message, style: const TextStyle(color: GridPalette.muted, fontSize: 13)),
-          ]),
+          Row(
+            children: [
+              const SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              const SizedBox(width: 10),
+              Text(
+                message,
+                style: const TextStyle(color: GridPalette.muted, fontSize: 13),
+              ),
+            ],
+          ),
           const SizedBox(height: 14),
           Expanded(
             child: LayoutBuilder(
@@ -670,7 +739,9 @@ class GridLoadingState extends StatelessWidget {
                         height: 26,
                         margin: const EdgeInsets.only(bottom: 8),
                         decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: i == 0 ? 0.08 : 0.035),
+                          color: Colors.white.withValues(
+                            alpha: i == 0 ? 0.08 : 0.035,
+                          ),
                           borderRadius: BorderRadius.circular(6),
                         ),
                       ),
@@ -730,13 +801,21 @@ class GridEmptyState extends StatelessWidget {
             Text(
               title,
               textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: GridPalette.text),
+              style: const TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w700,
+                color: GridPalette.text,
+              ),
             ),
             const SizedBox(height: 6),
             Text(
               message,
               textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 13, color: GridPalette.muted, height: 1.4),
+              style: const TextStyle(
+                fontSize: 13,
+                color: GridPalette.muted,
+                height: 1.4,
+              ),
             ),
             if (action != null) ...[const SizedBox(height: 16), action!],
           ],
