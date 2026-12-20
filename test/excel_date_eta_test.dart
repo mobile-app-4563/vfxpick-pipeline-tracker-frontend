@@ -51,21 +51,20 @@ void main() {
   });
 
   group('formatDateLikeExcel — display mirrors the source file', () {
-    test('current-year date renders as "Sep-01"', () {
+    test('current-year date renders as DD-MMM-YYYY', () {
       final now = DateTime.now();
       final iso = excelDateToIso('Sep-01')!;
-      expect(formatDateLikeExcel(iso), 'Sep-01');
+      expect(formatDateLikeExcel(iso), '01-Sep-${now.year}');
       expect(iso, '${now.year}-09-01');
     });
 
-    test('a month-1st date renders as "May-01", never the year', () {
-      // \"May-25\" used to be the month-year label here and read as the year
-      // 2025, which is exactly the bug: years are never rendered.
-      expect(formatDateLikeExcel('2025-05-01'), 'May-01');
+    test('a month-1st date renders day-first with its year', () {
+      // Never the ambiguous month-year label "May-25".
+      expect(formatDateLikeExcel('2025-05-01'), '01-May-2025');
     });
 
-    test('a date outside the current year still shows month + day', () {
-      expect(formatDateLikeExcel('2025-05-15'), 'May-15');
+    test('a date outside the current year shows its own year', () {
+      expect(formatDateLikeExcel('2025-05-15'), '15-May-2025');
     });
 
     test('null/empty → empty string', () {
@@ -94,7 +93,7 @@ void main() {
       () {
         final iso = excelEtaToIso(45870);
         expect(iso, '$year-08-25');
-        expect(formatDateLikeExcel(iso), 'Aug-25');
+        expect(formatDateLikeExcel(iso), '25-Aug-$year');
       },
     );
 
@@ -103,7 +102,7 @@ void main() {
       () {
         final iso = excelEtaToIso(42614);
         expect(iso, '$year-09-16');
-        expect(formatDateLikeExcel(iso), 'Sep-16');
+        expect(formatDateLikeExcel(iso), '16-Sep-$year');
       },
     );
 

@@ -4,6 +4,7 @@ import '../../core/utils/size_config.dart';
 import '../../core/models/todays_pickout_model.dart';
 import 'gradient_box_border.dart';
 import 'shot_chat_dialog.dart';
+import '../../core/utils/excel_date_utils.dart';
 
 /// TodaysPickoutWidget displays a shot card with priority highlighting.
 /// Tapping the card opens a shot chat dialog or navigation action.
@@ -36,7 +37,7 @@ class TodaysPickoutWidget extends StatelessWidget {
   /// Format date for display
   String _formatDate(DateTime? date) {
     if (date == null) return 'N/A';
-    return '${date.day}/${date.month}/${date.year}';
+    return displayDate(date);
   }
 
   void _showChatDialog(BuildContext context) {

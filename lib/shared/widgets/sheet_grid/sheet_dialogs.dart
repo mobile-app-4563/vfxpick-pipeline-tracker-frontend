@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../../core/constants/app_colors.dart';
 import '../../../core/services/collab_service.dart';
+import '../../../core/utils/excel_date_utils.dart';
 import 'sheet_controller.dart';
 import 'sheet_models.dart';
 import 'sheet_values.dart';
@@ -344,7 +345,7 @@ class _ColumnMenuPanelState extends State<_ColumnMenuPanel> {
         child: Row(children: [
           Expanded(
             child: Text(
-              value == null ? label : '$label ${SheetValues.isoDate(value)}',
+              value == null ? label : '$label ${displayDate(value)}',
               style: const TextStyle(fontSize: 12),
               overflow: TextOverflow.ellipsis,
             ),
@@ -519,7 +520,7 @@ class _BulkEditDialogState extends State<_BulkEditDialog> {
                   lastDate: DateTime(2100),
                 );
                 if (d != null) {
-                  ctrl.text = SheetValues.isoDate(d);
+                  ctrl.text = displayDate(d);
                   enable();
                 }
               },

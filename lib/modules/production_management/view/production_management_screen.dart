@@ -197,11 +197,18 @@ class _ProductionManagementScreenState
   final ProductionService _productionService = ProductionService();
 
   // ─── Grid data ────────────────────────────────────────────────────────────
-  // The whole (server-filtered) grid is loaded in one request. The
-  // spreadsheet grid only builds the rows on screen, so its column filters,
-  // sorting, Find and the Sum/Average status bar cover every row instead of
-  // the first scrolled page.
+  // Hybrid pagination: the server sends one page of [_pageSize] rows (in
+  // grid order: newest package first, S.No inside each package) and the
+  // grid scrolls that page virtually, so a 10k-row sheet never has to load
+  // at once. The pager in the status bar moves between pages; the Filters
+  // dialog filters on the server across every page. S.No always comes from
+  // the server (the row's position in its package), so it never changes
+  // with the page or a filter.
   List<Map<String, dynamic>> _rows = [];
+  int _page = 0;
+  int _pageSize = 500;
+  int _total = 0;
+  static const List<int> _pageSizes = [250, 500, 1000];
   bool _isLoading = true;
   String? _loadError;
   bool _isSyncing = false;
@@ -214,11 +221,18 @@ class _ProductionManagementScreenState
   Timer? _filterDebounce;
 
   // ─── Spreadsheet grid ─────────────────────────────────────────────────────
-  late final SheetController _sheet = SheetController(
-    columns: _sheetColumns(),
-    onCommit: _onSheetCommit,
-    createDraftRow: _newDraftRow,
-  );
+  late final SheetController _sheet =
+      SheetController(
+          columns: _sheetColumns(),
+          onCommit: _onSheetCommit,
+          createDraftRow: _newDraftRow,
+        )
+        // Rows are grouped by their package (never by the Show text or the
+        // Shot ID); sorting runs inside each package, so S.No 1 of one
+        // package never mixes with S.No 1 of another.
+        ..groupOf = _packageKeyOf
+        ..groupLabel = _packageLabel
+        ..groupScopedSortKeys = const {'sNo'};
   // Live presence: other users' cursors, cell locks, rows they save.
   GridPresenceClient? _presence;
   StreamSubscription<PresenceRowUpdate>? _rowUpdateSub;
@@ -229,6 +243,13 @@ class _ProductionManagementScreenState
   // When on, every edit is sent to the server at once instead of waiting
   // for Sync. Coordinator assignments always save at once.
   bool _autoSave = false;
+  // Drafts being created on the server right now, and drafts the server
+  // refused (by a signature of their values, so they retry once edited).
+  final Set<String> _draftsInFlight = {};
+  final Map<String, String> _draftRefusedAt = {};
+  // Another user changed rows while a cell editor was open: reload once the
+  // editor closes, so the typed value is never lost.
+  bool _reloadWhenIdle = false;
 
   // ─── Row / bulk delete state ──────────────────────────────────────────────
   bool _isDeleting = false;
@@ -318,11 +339,17 @@ class _ProductionManagementScreenState
     _userRole = me?.role;
     // Any grid change (edits, new rows) is worth saving for a reload.
     _sheet.addListener(_scheduleSessionSave);
+    // Inserted rows are saved once filled in and left; deferred reloads run
+    // once the cell editor closes.
+    _sheet.addListener(_onSheetChanged);
     // Restore the last session (filters, unsynced edits, new rows) before
     // the first load so the rows come back exactly as the user left them.
     _restoreSession().whenComplete(() {
       _sessionReady = true;
-      if (mounted) _loadGrid(reset: true);
+      if (mounted) {
+        _loadGrid();
+        _sheet.clearSelection();
+      }
     });
     _loadCoordinatorNames();
     // Delete options (row delete + bulk delete) follow the per-department
@@ -403,6 +430,7 @@ class _ProductionManagementScreenState
     _rowsChangedSub?.cancel();
     _presence?.dispose();
     _sheet.removeListener(_scheduleSessionSave);
+    _sheet.removeListener(_onSheetChanged);
     if (_userId.isNotEmpty && _sessionReady) {
       GridSessionStore.save(_sessionKey, _sessionJson());
       GridSessionStore.flush(_sessionKey);
@@ -413,20 +441,38 @@ class _ProductionManagementScreenState
     super.dispose();
   }
 
-  /// (Re)loads the whole grid with the Filters-dialog filters applied on the
-  /// server. Unsynced edits stay on top of the fresh server values, and the
-  /// grid keeps its scroll position, column filters and sorting.
+  /// (Re)loads the current page with the Filters-dialog filters applied on
+  /// the server. Unsynced edits stay on top of the fresh server values (they
+  /// are keyed by row id, so rows inserted or deleted by others never move
+  /// them), and the grid keeps its scroll position, column filters, sorting
+  /// and the selected cell's row.
   Future<void> _loadGrid({bool reset = false}) async {
     if (!mounted) return;
+    _reloadWhenIdle = false;
+    if (reset) _page = 0;
     final generation = ++_loadGeneration;
     setState(() {
       // Only the very first load replaces the grid with a loader.
       _isLoading = _rows.isEmpty;
       _loadError = null;
     });
-    final response = await _productionService.getProductionGrid(
+    var response = await _productionService.getProductionGrid(
       filters: _filterPayload(),
+      limit: _pageSize,
+      offset: _page * _pageSize,
     );
+    // The page ran past the end (rows were deleted): show the last page.
+    final total = (response['total'] as num?)?.toInt() ?? 0;
+    if (response['success'] == true &&
+        _page > 0 &&
+        _page * _pageSize >= total) {
+      _page = total == 0 ? 0 : (total - 1) ~/ _pageSize;
+      response = await _productionService.getProductionGrid(
+        filters: _filterPayload(),
+        limit: _pageSize,
+        offset: _page * _pageSize,
+      );
+    }
     if (!mounted || generation != _loadGeneration) return;
     if (response['success'] != true) {
       setState(() {
@@ -450,10 +496,21 @@ class _ProductionManagementScreenState
     setState(() {
       _isLoading = false;
       _rows = rows;
+      _total = (response['total'] as num?)?.toInt() ?? rows.length;
     });
     _sheet.setColumns(_sheetColumns());
     _sheet.setRows(rows.map(_toSheetRow).toList());
     if (reset) _sheet.clearSelection();
+  }
+
+  void _goToPage(int page) {
+    final last = _total == 0 ? 0 : (_total - 1) ~/ _pageSize;
+    final next = page.clamp(0, last);
+    if (next == _page) return;
+    setState(() => _page = next);
+    _scheduleSessionSave();
+    _loadGrid();
+    _sheet.clearSelection();
   }
 
   /// Another user saved a row: show their values in place (this user's own
@@ -472,22 +529,32 @@ class _ProductionManagementScreenState
     }
   }
 
-  /// Another user added or deleted rows: reload, unless that would collide
-  /// with this user's unsaved work.
+  /// Another user inserted or deleted rows (S.No in that package changed):
+  /// reload so everyone sees the new numbering. Safe with unsaved work:
+  /// pending edits are keyed by row id and re-applied, drafts are kept, and
+  /// the selection follows its row. While a cell editor is open the reload
+  /// waits until it closes.
   void _onRemoteRowsChanged(String byName) {
     if (!mounted) return;
-    if (_pendingEdits.isEmpty && _sheet.drafts.isEmpty) {
-      _loadGrid();
+    if (_sheet.editing != null) {
+      _reloadWhenIdle = true;
       return;
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          '$byName added or removed rows. Sync your edits, then Refresh to '
-          'see them.',
-        ),
-      ),
-    );
+    _loadGrid();
+  }
+
+  /// Grid listener: deferred reloads, and saving inserted rows.
+  void _onSheetChanged() {
+    if (!mounted) return;
+    if (_reloadWhenIdle && _sheet.editing == null && !_isLoading) {
+      _reloadWhenIdle = false;
+      scheduleMicrotask(_loadGrid);
+    }
+    for (final draft in _sheet.drafts) {
+      if (_draftIsPositioned(draft) && _draftReadyToSave(draft)) {
+        scheduleMicrotask(() => _saveInsertedDraft(draft));
+      }
+    }
   }
 
   /// Filters as the backend expects them (see `production/grid_filters.py`).
@@ -620,8 +687,17 @@ class _ProductionManagementScreenState
     'pending': _pendingEdits,
     'server': _serverValues,
     'drafts': [
-      for (final d in _sheet.drafts) {'id': d.id, 'values': d.values},
+      for (final d in _sheet.drafts)
+        {
+          'id': d.id,
+          'values': d.values,
+          'anchorId': d.anchorId,
+          'above': d.anchorAbove,
+          if (d.data is Map) 'data': d.data,
+        },
     ],
+    'page': _page,
+    'pageSize': _pageSize,
     'draftSeq': _draftSeq,
     'autoSave': _autoSave,
     'borders': _showCellBorders,
@@ -655,6 +731,9 @@ class _ProductionManagementScreenState
       _draftSeq = (session['draftSeq'] as num?)?.toInt() ?? _draftSeq;
       _autoSave = session['autoSave'] == true;
       _showCellBorders = session['borders'] != false;
+      _page = (session['page'] as num?)?.toInt() ?? 0;
+      final size = (session['pageSize'] as num?)?.toInt();
+      if (size != null && _pageSizes.contains(size)) _pageSize = size;
     });
     final drafts = session['drafts'];
     if (drafts is List) {
@@ -662,10 +741,15 @@ class _ProductionManagementScreenState
         for (final d in drafts)
           if (d is Map && d['values'] is Map)
             SheetRow(
-              id: d['id'].toString(),
-              isDraft: true,
-              values: Map<String, Object?>.from(d['values'] as Map),
-            ),
+                id: d['id'].toString(),
+                isDraft: true,
+                values: Map<String, Object?>.from(d['values'] as Map),
+                data: d['data'] is Map
+                    ? Map<String, dynamic>.from(d['data'] as Map)
+                    : null,
+              )
+              ..anchorId = d['anchorId']?.toString()
+              ..anchorAbove = d['above'] == true,
       ]);
     }
     final restored = _pendingEditCount + _sheet.drafts.length;
@@ -926,6 +1010,394 @@ class _ProductionManagementScreenState
     });
   }
 
+  // ─── Packages, S.No and inserting rows ───────────────────────────────────
+  // A row's identity is its grid id (`shotId`); S.No is only its display
+  // position inside its package. Saves, bulk edits, deletes, history and
+  // presence all use the id, so inserting a row (which renumbers the rows
+  // below it in that package) never redirects anybody's edit.
+
+  /// Grid fields every row of a package shares; copied into inserted rows.
+  static const List<String> _packageFieldKeys = [
+    'coordinator',
+    'month',
+    'shotsReceivedDate',
+    'clientForRef',
+    'client',
+    'show',
+  ];
+
+  static Map<String, dynamic>? _dataOf(SheetRow row) =>
+      row.data is Map ? Map<String, dynamic>.from(row.data as Map) : null;
+
+  /// Group key of a row: its package id (drafts carry their package too).
+  static String? _packageKeyOf(SheetRow row) =>
+      _dataOf(row)?['packageId']?.toString();
+
+  static int? _packageIdOf(SheetRow row) {
+    final id = _dataOf(row)?['packageId'];
+    return id is num ? id.toInt() : int.tryParse(id?.toString() ?? '');
+  }
+
+  SheetGroupLabel _packageLabel(String key, List<SheetRow> rows) {
+    final sample = rows.isEmpty ? null : rows.first;
+    final data = sample == null ? null : _dataOf(sample);
+    final name =
+        (data?['packageName'] ?? sample?.values['show'] ?? '').toString();
+    final client = (sample?.values['client'] ?? '').toString();
+    final received = SheetValues.asDate(data?['packageReceivedDate']);
+    final saved = rows.where((r) => !r.isDraft).length;
+    final inPackage = (data?['packageRows'] as num?)?.toInt() ?? saved;
+    final drafts = rows.length - saved;
+    return SheetGroupLabel(
+      title: name.isEmpty ? 'Package $key' : name,
+      subtitle: [
+        if (client.isNotEmpty) client,
+        if (received != null) 'Received ${displayDate(received)}',
+        saved == inPackage
+            ? '$inPackage row${inPackage == 1 ? '' : 's'}'
+            : '$saved of $inPackage rows here',
+        if (drafts > 0) '$drafts new (unsaved)',
+      ].join('  ·  '),
+    );
+  }
+
+  /// The shared package fields of [row], for a row inserted next to it.
+  Map<String, Object?> _packageValuesOf(SheetRow row) => {
+    for (final key in _packageFieldKeys)
+      if (!SheetValues.isBlank(row.values[key])) key: row.values[key],
+  };
+
+  Map<String, dynamic> _packageDataOf(SheetRow row) {
+    final data = _dataOf(row) ?? const {};
+    return {
+      'packageId': data['packageId'],
+      'packageName': data['packageName'],
+      'packageReceivedDate': data['packageReceivedDate'],
+      'packageRows': data['packageRows'],
+    };
+  }
+
+  /// Inserted drafts (next to a row, or into a package) are saved on their
+  /// own; paste/fill drafts past the last row still wait for Sync.
+  static bool _draftIsPositioned(SheetRow draft) =>
+      draft.anchorId != null || _packageIdOf(draft) != null;
+
+  static String _draftSignature(SheetRow draft) => jsonEncode({
+    for (final key in _gridKeys)
+      if (!SheetValues.isBlank(draft.values[key])) key: '${draft.values[key]}',
+  });
+
+  /// A draft is saved once it has a Shot ID and Tasks and the user has left
+  /// the row — so an accidental "Insert row" never shifts everybody's S.No,
+  /// and nobody's screen re-shifts while the row is still being typed.
+  bool _draftReadyToSave(SheetRow draft) {
+    if (_draftsInFlight.contains(draft.id)) return false;
+    if (SheetValues.isBlank(draft.values['shotCode']) ||
+        SheetValues.isBlank(draft.values['tasks'])) {
+      return false;
+    }
+    String? idAt(CellRef? ref) => ref == null ? null : _sheet.rowAt(ref.row)?.id;
+    if (idAt(_sheet.focusCell) == draft.id || idAt(_sheet.editing) == draft.id) {
+      return false;
+    }
+    return _draftRefusedAt[draft.id] != _draftSignature(draft);
+  }
+
+  /// Creates [draft] on the server at its position: next to its anchor row
+  /// (above/below) or at the end of its package.
+  Future<({String? id, int? sNo, int renumbered, String? error})>
+  _createDraftOnServer(SheetRow draft) async {
+    final values = draft.values;
+    final body = <String, dynamic>{
+      for (final key in _gridKeys)
+        if (key != 'sNo' && !SheetValues.isBlank(values[key]))
+          key: _apiValue(values[key]),
+    };
+    // A draft inserted next to another unsaved draft takes that draft's spot.
+    var anchor = draft.anchorId;
+    var above = draft.anchorAbove;
+    final seen = <String>{};
+    while (anchor != null && _isDraftId(anchor) && seen.add(anchor)) {
+      final other = _sheet.rowById(anchor);
+      anchor = other?.anchorId;
+      above = other?.anchorAbove ?? above;
+    }
+    final packageId = _packageIdOf(draft);
+    if (anchor != null) {
+      body['anchorId'] = anchor;
+      body['placement'] = above ? 'above' : 'below';
+    } else if (packageId != null) {
+      body['placement'] = 'end';
+    }
+    if (packageId != null) body['packageId'] = packageId;
+    final response = await _productionService.createProductionGridRow(body);
+    if (response['success'] != true) {
+      return (
+        id: null,
+        sNo: null,
+        renumbered: 0,
+        error: (response['error'] ?? 'Save failed').toString(),
+      );
+    }
+    return (
+      id: response['shotId']?.toString(),
+      sNo: (response['sNo'] as num?)?.toInt(),
+      renumbered: (response['renumbered'] as List?)?.length ?? 0,
+      error: null,
+    );
+  }
+
+  Future<void> _saveInsertedDraft(SheetRow draft) async {
+    if (!mounted || !_draftReadyToSave(draft)) return;
+    if (_sheet.rowById(draft.id) == null) return;
+    _draftsInFlight.add(draft.id);
+    final result = await _createDraftOnServer(draft);
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    if (result.error != null) {
+      _draftsInFlight.remove(draft.id);
+      _draftRefusedAt[draft.id] = _draftSignature(draft);
+      messenger.showSnackBar(
+        SnackBar(content: Text('New row not saved: ${result.error}')),
+      );
+      return;
+    }
+    _draftRefusedAt.remove(draft.id);
+    // Drafts inserted next to this one now sit next to the saved row.
+    for (final d in _sheet.drafts) {
+      if (d.anchorId == draft.id) d.anchorId = result.id;
+    }
+    // Stays "in flight" until it is gone, so the reload below can never
+    // save it a second time.
+    await _loadGrid();
+    if (!mounted) return;
+    _sheet.removeRows([draft.id]);
+    _draftsInFlight.remove(draft.id);
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          'Row saved as S.No ${result.sNo ?? '?'}'
+          '${result.renumbered > 0 ? ' · ${result.renumbered} row(s) below renumbered' : ''}',
+        ),
+      ),
+    );
+  }
+
+  /// "Insert row above / below": a draft at that spot in the same package,
+  /// with the package's Client, Client for Ref, Show, Month, Shots Received
+  /// Date and Co-ordinator filled in. Saved once Shot ID and Tasks are set.
+  void _insertRowNextTo(SheetRow anchor, {required bool above}) {
+    if (!_importEnabled) return;
+    _sheet.insertDraft(
+      SheetRow(
+        id: 'draft-${++_draftSeq}',
+        isDraft: true,
+        values: _packageValuesOf(anchor),
+        data: _packageDataOf(anchor),
+      ),
+      anchorId: anchor.id,
+      above: above,
+      focusKey: 'shotCode',
+    );
+    _sheet.onMessage?.call(
+      'New row inserted ${above ? 'above' : 'below'} — type its Shot ID and '
+      'Tasks; it is saved (and S.No renumbered) when you leave the row.',
+    );
+  }
+
+  /// "Add row to this package": a draft at the end of [sample]'s package.
+  void _addRowToPackage(SheetRow sample) {
+    if (!_importEnabled) return;
+    _sheet.insertDraft(
+      SheetRow(
+        id: 'draft-${++_draftSeq}',
+        isDraft: true,
+        values: _packageValuesOf(sample),
+        data: _packageDataOf(sample),
+      ),
+      focusKey: 'shotCode',
+    );
+    _sheet.onMessage?.call(
+      'New row added at the end of the package — type its Shot ID and Tasks.',
+    );
+  }
+
+  /// "Add task row for shot": the same shot (package, Shot ID, Frames) with
+  /// another task, saved straight away below the row or at the package end.
+  Future<void> _addTaskRowFor(SheetRow source) async {
+    if (!_importEnabled || source.isDraft) return;
+    final shot = (source.values['shotCode'] ?? '').toString();
+    final key = _packageKeyOf(source);
+    final existing = {
+      for (final r in key == null ? const <SheetRow>[] : _sheet.rowsOfGroup(key))
+        if ((r.values['shotCode'] ?? '').toString() == shot)
+          (r.values['tasks'] ?? '').toString().trim().toUpperCase(),
+    };
+    final choice = await showDialog<({String task, bool atEnd})>(
+      context: context,
+      builder: (_) => _AddTaskRowDialog(
+        shotCode: shot,
+        tasks: _valueOptions('tasks', _tasksFilterOptions()),
+        existingTasks: existing,
+      ),
+    );
+    if (choice == null || !mounted) return;
+    final draft = SheetRow(
+      id: 'draft-${++_draftSeq}',
+      isDraft: true,
+      values: {
+        ..._packageValuesOf(source),
+        'shotCode': source.values['shotCode'],
+        'frames': source.values['frames'],
+        'tasks': choice.task,
+      },
+      data: _packageDataOf(source),
+    )..anchorId = choice.atEnd ? null : source.id;
+    final result = await _createDraftOnServer(draft);
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    if (result.error != null) {
+      messenger.showSnackBar(
+        SnackBar(content: Text('Task row not added: ${result.error}')),
+      );
+      return;
+    }
+    await _loadGrid();
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          'Added ${choice.task} for $shot as S.No ${result.sNo ?? '?'}'
+          '${result.renumbered > 0 ? ' · ${result.renumbered} row(s) renumbered' : ''}',
+        ),
+      ),
+    );
+  }
+
+  /// Right-click entries for a grid row.
+  List<SheetRowAction> _rowActions(SheetRow row, SheetColumn column) {
+    final canInsert = _importEnabled && !_isSyncing;
+    return [
+      SheetRowAction(
+        label: 'Insert row above',
+        icon: Icons.vertical_align_top,
+        enabled: canInsert,
+        onSelected: () => _insertRowNextTo(row, above: true),
+      ),
+      SheetRowAction(
+        label: 'Insert row below',
+        icon: Icons.vertical_align_bottom,
+        enabled: canInsert,
+        onSelected: () => _insertRowNextTo(row, above: false),
+      ),
+      SheetRowAction(
+        label: 'Add task row for this shot…',
+        icon: Icons.playlist_add,
+        enabled: canInsert && !row.isDraft,
+        onSelected: () => _addTaskRowFor(row),
+      ),
+      SheetRowAction(
+        label: 'Add row at end of package',
+        icon: Icons.add_box_outlined,
+        enabled: canInsert && _packageKeyOf(row) != null,
+        onSelected: () => _addRowToPackage(row),
+      ),
+      if (row.isDraft)
+        SheetRowAction(
+          label: 'Discard new row',
+          icon: Icons.close,
+          danger: true,
+          onSelected: () => _sheet.removeRows([row.id]),
+        )
+      else if (_deleteEnabled)
+        SheetRowAction(
+          label: 'Delete row…',
+          icon: Icons.delete_outline,
+          danger: true,
+          enabled: !_isDeleting && row.data is Map,
+          onSelected: () =>
+              _confirmDeleteRow(Map<String, dynamic>.from(row.data as Map)),
+        ),
+    ];
+  }
+
+  /// Right-click entries for a package header.
+  List<SheetRowAction> _packageActions(String key) {
+    final rows = _sheet.rowsOfGroup(key).where((r) => !r.isDraft);
+    final sample = rows.isEmpty ? null : rows.first;
+    return [
+      SheetRowAction(
+        label: 'Add row to this package',
+        icon: Icons.add_box_outlined,
+        enabled: _importEnabled && sample != null,
+        onSelected: () => _addRowToPackage(sample!),
+      ),
+      SheetRowAction(
+        label: 'New row (form)…',
+        icon: Icons.edit_note,
+        enabled: _importEnabled,
+        onSelected: () => _openNewRowDialog(packageId: int.tryParse(key)),
+      ),
+    ];
+  }
+
+  /// Status-bar pager for the server pages.
+  Widget _pager() {
+    final pages = _total == 0 ? 1 : (_total + _pageSize - 1) ~/ _pageSize;
+    final from = _total == 0 ? 0 : _page * _pageSize + 1;
+    final to = ((_page + 1) * _pageSize).clamp(0, _total);
+    const muted = TextStyle(color: GridPalette.muted, fontSize: 12);
+    Widget nav(IconData icon, String tip, int target, bool enabled) => Tooltip(
+      message: tip,
+      child: InkWell(
+        onTap: enabled && !_isLoading ? () => _goToPage(target) : null,
+        borderRadius: BorderRadius.circular(4),
+        child: Padding(
+          padding: const EdgeInsets.all(3),
+          child: Icon(
+            icon,
+            size: 17,
+            color: enabled ? GridPalette.text : GridPalette.muted.withValues(alpha: 0.4),
+          ),
+        ),
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.only(left: 12),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text('$from–$to of $_total', style: muted),
+          const SizedBox(width: 6),
+          nav(Icons.first_page, 'First page', 0, _page > 0),
+          nav(Icons.chevron_left, 'Previous page', _page - 1, _page > 0),
+          Text('Page ${_page + 1} / $pages', style: muted),
+          nav(Icons.chevron_right, 'Next page', _page + 1, _page < pages - 1),
+          nav(Icons.last_page, 'Last page', pages - 1, _page < pages - 1),
+          PopupMenuButton<int>(
+            tooltip: 'Rows per page',
+            initialValue: _pageSize,
+            onSelected: (size) {
+              setState(() {
+                _page = (_page * _pageSize) ~/ size;
+                _pageSize = size;
+              });
+              _scheduleSessionSave();
+              _loadGrid();
+            },
+            itemBuilder: (_) => [
+              for (final size in _pageSizes)
+                PopupMenuItem(value: size, child: Text('$size rows per page')),
+            ],
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Text('$_pageSize / page ▾', style: muted),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   // ─── Sync edited cells & new rows to the server ──────────────────────────
   Future<void> _syncEdits() async {
     if (!_hasPendingEdits || _isSyncing) return;
@@ -988,19 +1460,23 @@ class _ProductionManagementScreenState
         problems.add('New row ${i + 1} needs a Shot ID and Tasks');
         continue;
       }
-      final response = await _productionService.createProductionGridRow({
-        for (final key in _gridKeys)
-          if (key != 'sNo' && !SheetValues.isBlank(values[key]))
-            key: _apiValue(values[key]),
-      });
-      if (response['success'] == true) {
+      if (_draftsInFlight.contains(drafts[i].id)) continue;
+      _draftsInFlight.add(drafts[i].id);
+      final result = await _createDraftOnServer(drafts[i]);
+      // A created draft stays "in flight" until it is removed below.
+      if (result.error != null) _draftsInFlight.remove(drafts[i].id);
+      if (result.error == null) {
         created++;
         done.add(drafts[i].id);
+        for (final d in drafts) {
+          if (d.anchorId == drafts[i].id) d.anchorId = result.id;
+        }
       } else {
-        problems.add('New row ${i + 1}: ${response['error']}');
+        problems.add('New row ${i + 1}: ${result.error}');
       }
     }
     if (done.isNotEmpty) _sheet.removeRows(done);
+    _draftsInFlight.removeAll(done);
     return (created, problems);
   }
 
@@ -1163,7 +1639,7 @@ class _ProductionManagementScreenState
         final row = exportRows[i];
         final dataRowIndex = sheet.maxRows;
         sheet.appendRow([
-          IntCellValue(i + 1),
+          _numberCell(row['sNo']),
           TextCellValue(_cellText(row['coordinator'])),
           TextCellValue(_cellText(row['month'])),
           TextCellValue(
@@ -1534,10 +2010,21 @@ class _ProductionManagementScreenState
   }
 
   // ─── Manual creation ─────────────────────────────────────────────────────
-  Future<void> _openNewRowDialog() async {
+  /// "+ New row": a form scoped to a package — the package of the selected
+  /// row by default — whose Client, Client for Ref, Show, Month, Shots
+  /// Received Date and Co-ordinator are filled in. The row is appended to
+  /// that package (next S.No). "New package" creates one from Client + Show.
+  Future<void> _openNewRowDialog({int? packageId}) async {
+    final focus = _sheet.focusCell;
+    final focusRow = focus == null ? null : _sheet.rowAt(focus.row);
+    final initial =
+        packageId ?? (focusRow == null ? null : _packageIdOf(focusRow));
     final created = await showDialog<bool>(
       context: context,
-      builder: (_) => _NewGridRowDialog(service: _productionService),
+      builder: (_) => _NewGridRowDialog(
+        service: _productionService,
+        initialPackageId: initial,
+      ),
     );
     if (created == true && mounted) {
       await _loadGrid();
@@ -1708,8 +2195,9 @@ class _ProductionManagementScreenState
 
   /// Live numbers for the page header.
   List<GridStat> _headerStats() {
-    final total = _rows.length;
+    final total = _total;
     final visible = _sheet.rowCount - _sheet.drafts.length;
+    final pageRows = _rows.length;
     var wip = 0;
     var hold = 0;
     var overdue = 0;
@@ -1731,9 +2219,13 @@ class _ProductionManagementScreenState
     final others = _presence?.others.map((u) => u.userId).toSet().length ?? 0;
     return [
       GridStat(
-        label: visible == total ? 'shots' : 'of $total shown',
-        value: '${visible == total ? total : visible}',
+        label: 'rows',
+        value: '$total',
         icon: Icons.table_rows_outlined,
+        tooltip: pageRows < total
+            ? '$pageRows on this page · $visible shown after column filters. '
+                  'WIP / hold / overdue count this page.'
+            : null,
       ),
       GridStat(
         label: 'WIP',
@@ -1930,12 +2422,11 @@ class _ProductionManagementScreenState
     return out;
   }
 
-  /// Production dates display like the Excel template ("Aug-20"); the
-  /// editor, filters and history use the full ISO date.
+  /// Production dates display as DD-MMM-YYYY ("13-Dec-2026").
   static String _templateDate(Object? value) {
     final d = SheetValues.asDate(value);
     if (d == null) return SheetValues.isBlank(value) ? '' : value.toString();
-    return monthDayLabel(d);
+    return displayDate(d);
   }
 
   List<SheetColumn> _sheetColumns() {
@@ -1959,13 +2450,17 @@ class _ProductionManagementScreenState
       hiddenForRoles: artist,
     );
     return [
+      // S.No = the row's position inside its package (from the server),
+      // never its index on the page or in a filtered list.
       const SheetColumn(
         key: 'sNo',
-        label: 'S No',
+        label: 'S.No',
         type: SheetColumnType.integer,
-        width: 64,
+        width: 84,
+        minWidth: 80,
         editable: false,
         pinnedByDefault: true,
+        align: TextAlign.center,
       ),
       SheetColumn(
         key: 'coordinator',
@@ -2089,6 +2584,9 @@ class _ProductionManagementScreenState
         final code = (row.values['shotCode'] ?? '').toString();
         return code.isEmpty ? row.id : code;
       },
+      rowActions: _rowActions,
+      groupActions: _packageActions,
+      statusTrailing: [_pager()],
       emptyMessage: _activeFilterCount > 0
           ? 'No shots match the active filters.'
           : 'No shots in the production grid yet — import a file or add a row.',
@@ -3098,7 +3596,10 @@ class _ProductionFilterDialogState extends State<_ProductionFilterDialog> {
 class _NewGridRowDialog extends StatefulWidget {
   final ProductionService service;
 
-  const _NewGridRowDialog({required this.service});
+  /// Package to add the row to (pre-selected; the user can change it).
+  final int? initialPackageId;
+
+  const _NewGridRowDialog({required this.service, this.initialPackageId});
 
   @override
   State<_NewGridRowDialog> createState() => _NewGridRowDialogState();
@@ -3132,6 +3633,67 @@ class _NewGridRowDialogState extends State<_NewGridRowDialog> {
   bool _saving = false;
   String? _error;
 
+  // Packages to add the row to; null = a new package from Client + Show.
+  List<Map<String, dynamic>> _packages = const [];
+  int? _packageId;
+  bool _loadingPackages = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadPackages();
+  }
+
+  Future<void> _loadPackages() async {
+    final response = await widget.service.getProductionGridPackages();
+    if (!mounted) return;
+    final list = response['success'] == true
+        ? [
+            for (final p in (response['packages'] as List? ?? const []))
+              if (p is Map) Map<String, dynamic>.from(p),
+          ]
+        : <Map<String, dynamic>>[];
+    setState(() {
+      _packages = list;
+      _loadingPackages = false;
+    });
+    final initial = widget.initialPackageId;
+    if (initial != null && list.any((p) => p['packageId'] == initial)) {
+      _selectPackage(initial);
+    }
+  }
+
+  /// Fills the package's shared fields (Client, Client for Ref, Show,
+  /// Month, Shots Received Date, Co-ordinator).
+  void _selectPackage(int? id) {
+    setState(() {
+      _packageId = id;
+      final p = _packages.where((p) => p['packageId'] == id).firstOrNull;
+      if (p == null) return;
+      String text(String key) => (p[key] ?? '').toString();
+      _client.text = text('client');
+      _show.text = text('packageName');
+      _clientForRef.text = text('clientForRef');
+      _coordinator.text = text('coordinator');
+      final received = SheetValues.asDate(p['receivedDate']);
+      _shotsReceivedDate.text = received == null ? '' : displayDate(received);
+      final month = AppConstants.months
+          .where((m) => m.toLowerCase() == text('month').toLowerCase())
+          .firstOrNull;
+      if (month != null) _month = month;
+    });
+  }
+
+  String _packageText(Map<String, dynamic> p) {
+    final received = SheetValues.asDate(p['receivedDate']);
+    return [
+      (p['packageName'] ?? '').toString(),
+      if ((p['client'] ?? '').toString().isNotEmpty) p['client'].toString(),
+      if (received != null) displayDate(received),
+      '${p['rowCount']} rows',
+    ].join('  ·  ');
+  }
+
   @override
   void dispose() {
     _client.dispose();
@@ -3153,20 +3715,14 @@ class _NewGridRowDialogState extends State<_NewGridRowDialog> {
     super.dispose();
   }
 
-  String _fmtDateInput(DateTime? d) {
-    if (d == null) return '';
-    return '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
-  }
+  String _fmtDateInput(DateTime? d) => d == null ? '' : displayDate(d);
 
   Future<void> _pickDate(
     BuildContext context,
     TextEditingController ctrl,
   ) async {
     final dateStr = ctrl.text.trim();
-    DateTime initialDate = DateTime.now();
-    try {
-      if (dateStr.isNotEmpty) initialDate = DateTime.parse(dateStr);
-    } catch (_) {}
+    final initialDate = SheetValues.parseDate(dateStr) ?? DateTime.now();
 
     if (!mounted) return;
     final picked = await showDatePicker(
@@ -3192,6 +3748,8 @@ class _NewGridRowDialogState extends State<_NewGridRowDialog> {
     });
 
     final body = <String, dynamic>{
+      'packageId': ?_packageId,
+      if (_packageId != null) 'placement': 'end',
       'client': _client.text.trim(),
       'show': _show.text.trim(),
       'shotCode': _shotCode.text.trim(),
@@ -3245,6 +3803,39 @@ class _NewGridRowDialogState extends State<_NewGridRowDialog> {
               children: [
                 if (_error != null)
                   Text(_error!, style: const TextStyle(color: Colors.red)),
+                // Package: the row is appended to it (next S.No) and its
+                // shared fields are filled in below.
+                DropdownButtonFormField<int?>(
+                  // Re-created once the packages arrive, so the pre-selected
+                  // package shows.
+                  key: ValueKey('package-$_loadingPackages'),
+                  initialValue: _packageId,
+                  isExpanded: true,
+                  decoration: InputDecoration(
+                    labelText: 'Package',
+                    border: const OutlineInputBorder(),
+                    helperText: _loadingPackages
+                        ? 'Loading packages…'
+                        : (_packageId == null
+                              ? 'A new package is created from Client + Show'
+                              : 'Added at the end of this package'),
+                  ),
+                  items: [
+                    const DropdownMenuItem<int?>(
+                      value: null,
+                      child: Text('New package (from Client + Show)'),
+                    ),
+                    for (final p in _packages)
+                      DropdownMenuItem<int?>(
+                        value: (p['packageId'] as num).toInt(),
+                        child: Text(
+                          _packageText(p),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  onChanged: _loadingPackages ? null : _selectPackage,
+                ),
                 // Row 1: Client + Show (resolved server-side)
                 Wrap(
                   spacing: 12,
@@ -3546,6 +4137,109 @@ class _NewGridRowDialogState extends State<_NewGridRowDialog> {
 // with event-loop yields so the worker remains cooperative while processing
 // large files. The public entry points below run these helpers in isolates.
 // ─────────────────────────────────────────────────────────────────────────────
+
+/// "Add task row for shot": pick another task for the same shot and where
+/// the new row goes (below the shot's row, or at the end of the package).
+class _AddTaskRowDialog extends StatefulWidget {
+  const _AddTaskRowDialog({
+    required this.shotCode,
+    required this.tasks,
+    required this.existingTasks,
+  });
+
+  final String shotCode;
+  final List<String> tasks;
+
+  /// Tasks this shot already has in the package (upper-case).
+  final Set<String> existingTasks;
+
+  @override
+  State<_AddTaskRowDialog> createState() => _AddTaskRowDialogState();
+}
+
+class _AddTaskRowDialogState extends State<_AddTaskRowDialog> {
+  String? _task;
+  bool _atEnd = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _task = widget.tasks
+        .where((t) => !widget.existingTasks.contains(t.trim().toUpperCase()))
+        .firstOrNull;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('Add task row · ${widget.shotCode}'),
+      content: SizedBox(
+        width: 420,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Copies the package, Shot ID and Frames into a new row for '
+              'another task.',
+            ),
+            const SizedBox(height: 14),
+            DropdownButtonFormField<String>(
+              initialValue: _task,
+              decoration: const InputDecoration(
+                labelText: 'Task',
+                border: OutlineInputBorder(),
+              ),
+              items: [
+                for (final t in widget.tasks)
+                  DropdownMenuItem(
+                    value: t,
+                    child: Text(
+                      widget.existingTasks.contains(t.trim().toUpperCase())
+                          ? '$t  (already has a row)'
+                          : t,
+                    ),
+                  ),
+              ],
+              onChanged: (v) => setState(() => _task = v),
+            ),
+            const SizedBox(height: 12),
+            RadioGroup<bool>(
+              groupValue: _atEnd,
+              onChanged: (v) => setState(() => _atEnd = v ?? false),
+              child: const Column(
+                children: [
+                  RadioListTile<bool>(
+                    value: false,
+                    title: Text('Insert below this row'),
+                    dense: true,
+                  ),
+                  RadioListTile<bool>(
+                    value: true,
+                    title: Text('Add at the end of the package'),
+                    dense: true,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: _task == null
+              ? null
+              : () => Navigator.pop(context, (task: _task!, atEnd: _atEnd)),
+          child: const Text('Add row'),
+        ),
+      ],
+    );
+  }
+}
 
 String _normalizeHeaderT(String input) {
   return input

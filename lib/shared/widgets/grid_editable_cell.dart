@@ -96,7 +96,7 @@ class _GridEditableCellState extends State<GridEditableCell> {
     if (text.isEmpty) return '-';
     if (widget.isDate) {
       final d = DateTime.tryParse(text);
-      if (d != null) return monthDayLabel(d); // "Aug-20" — never a year
+      if (d != null) return displayDate(d); // "13-Dec-2026"
     }
     return text;
   }

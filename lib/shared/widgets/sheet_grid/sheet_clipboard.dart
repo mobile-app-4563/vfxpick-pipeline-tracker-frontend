@@ -11,6 +11,17 @@ import 'sheet_clipboard_html.dart';
 class SheetClipboard {
   SheetClipboard._();
 
+  /// The cells this app copied last (and their TSV). Used when the system
+  /// clipboard cannot be read (permission denied, plain-http host), so
+  /// copy → paste between grid cells always works.
+  static List<List<String>>? _lastCopied;
+  static String? _lastCopiedTsv;
+
+  static void remember(List<List<String>> matrix) {
+    _lastCopied = [for (final r in matrix) [...r]];
+    _lastCopiedTsv = toTsv(matrix);
+  }
+
   /// The clipboard as a matrix of cell texts, or null when it is empty.
   static Future<List<List<String>>?> read() async {
     String? plain;
@@ -19,10 +30,18 @@ class SheetClipboard {
     } catch (_) {
       plain = null;
     }
-    if (plain != null && plain.contains('\t')) return parseTsv(plain);
+    String? html;
+    if (plain == null || !plain.contains('\t')) html = await readClipboardHtml();
+    return fromClipboard(plain, html) ?? _lastCopied;
+  }
 
+  /// Turns clipboard [plain] text / [html] into cells (null when empty).
+  static List<List<String>>? fromClipboard(String? plain, String? html) {
+    if (plain != null && plain == _lastCopiedTsv && _lastCopied != null) {
+      return _lastCopied; // our own copy: exact cells, no re-parsing
+    }
+    if (plain != null && plain.contains('\t')) return parseTsv(plain);
     // No tabs: maybe a table from a web page or e-mail.
-    final html = await readClipboardHtml();
     if (html != null && html.toLowerCase().contains('<table')) {
       final table = parseHtmlTable(html);
       if (table != null && table.isNotEmpty) return table;
@@ -31,8 +50,24 @@ class SheetClipboard {
     return parseTsv(plain);
   }
 
-  static Future<void> write(List<List<String>> matrix) =>
-      Clipboard.setData(ClipboardData(text: toTsv(matrix)));
+  static Future<void> write(List<List<String>> matrix) {
+    remember(matrix);
+    return Clipboard.setData(ClipboardData(text: toTsv(matrix)));
+  }
+
+  /// [matrix] as an HTML table, so Excel / Sheets paste it as cells.
+  static String toHtml(List<List<String>> matrix) {
+    String esc(String v) => v
+        .replaceAll('&', '&amp;')
+        .replaceAll('<', '&lt;')
+        .replaceAll('>', '&gt;')
+        .replaceAll('"', '&quot;')
+        .replaceAll('\n', '<br>');
+    final rows = matrix
+        .map((r) => '<tr>${r.map((c) => '<td>${esc(c)}</td>').join()}</tr>')
+        .join();
+    return '<table>$rows</table>';
+  }
 
   /// Tab-separated text → rows of cells, honouring Excel's quoting.
   static List<List<String>> parseTsv(String text) {

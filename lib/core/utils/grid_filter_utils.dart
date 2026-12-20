@@ -48,7 +48,8 @@ bool gridTextContains(dynamic cell, String query) {
   if (date != null) {
     final iso = _iso(date);
     final label = formatDateLikeExcelD(date);
-    for (final form in <String>[iso, label]) {
+    // The older "Dec-13" label still matches what people type from habit.
+    for (final form in <String>[iso, label, monthDayLabel(date)]) {
       final lowerForm = form.toLowerCase();
       if (lowerForm.contains(q) ||
           (compactQuery.isNotEmpty &&

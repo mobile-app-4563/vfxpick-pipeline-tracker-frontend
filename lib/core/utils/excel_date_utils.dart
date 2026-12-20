@@ -473,19 +473,24 @@ String monthYearLabel(DateTime d) =>
 String monthDayLabel(DateTime d) =>
     '${_monthAbbreviations[d.month - 1]}-${d.day.toString().padLeft(2, '0')}';
 
-/// Grid display formatter — **always** month + day ("Aug-20"), never a year.
+/// The app-wide date display format: `DD-MMM-YYYY`, e.g. "13-Dec-2026".
 ///
-/// The years are always skipped across the whole app, so a date is only ever
-/// shown by the month and the day it falls on. A date that landed on the 1st
-/// (an unavoidable side effect of reading an Excel `mmm-yy` / `M/YY` cell)
-/// therefore renders as "Aug-01" rather than the misleading "Aug-26"
-/// month-year label, which looked like the year 2026.
+/// Every grid cell, export, pickout and label shows dates this way. It is
+/// unambiguous (no day/month swap), carries the year, and reads back exactly
+/// (`SheetValues.parseDate`, the backend's `to_sql_date`), so a copied date
+/// pastes into another cell — or Excel — as the same day.
+String displayDate(DateTime d) =>
+    '${d.day.toString().padLeft(2, '0')}-'
+    '${_monthAbbreviations[d.month - 1]}-'
+    '${d.year.toString().padLeft(4, '0')}';
+
+/// Grid display formatter for an ISO date: "13-Dec-2026" (see [displayDate]).
 String formatDateLikeExcel(String? iso) {
   if (iso == null || iso.isEmpty) return '';
   final d = DateTime.tryParse(iso);
   if (d == null) return '';
-  return monthDayLabel(d);
+  return displayDate(d);
 }
 
 /// [formatDateLikeExcel] for an already-parsed [DateTime].
-String formatDateLikeExcelD(DateTime? d) => d == null ? '' : monthDayLabel(d);
+String formatDateLikeExcelD(DateTime? d) => d == null ? '' : displayDate(d);

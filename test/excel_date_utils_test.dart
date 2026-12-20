@@ -138,13 +138,13 @@ void main() {
   });
 
   group('display formatting', () {
-    test('always month + day — a year is never rendered', () {
-      expect(formatDateLikeExcel('2025-05-01'), 'May-01');
-      expect(formatDateLikeExcel('1930-03-01'), 'Mar-01');
-      expect(formatDateLikeExcelD(DateTime(2025, 5, 1)), 'May-01');
-      // Dates from other years used to fall back to ISO ("2025-05-15").
-      expect(formatDateLikeExcel('2025-05-15'), 'May-15');
-      expect(formatDateLikeExcelD(DateTime(2025, 5, 15)), 'May-15');
+    test('always DD-MMM-YYYY (13-Dec-2026)', () {
+      expect(formatDateLikeExcel('2026-12-13'), '13-Dec-2026');
+      expect(formatDateLikeExcel('2025-05-01'), '01-May-2025');
+      expect(formatDateLikeExcel('1930-03-01'), '01-Mar-1930');
+      expect(formatDateLikeExcelD(DateTime(2025, 5, 1)), '01-May-2025');
+      expect(formatDateLikeExcel('2025-05-15'), '15-May-2025');
+      expect(formatDateLikeExcelD(DateTime(2025, 5, 15)), '15-May-2025');
     });
 
     test('null/invalid input formats to empty string', () {

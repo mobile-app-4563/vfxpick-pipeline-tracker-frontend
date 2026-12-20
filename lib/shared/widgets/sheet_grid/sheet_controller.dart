@@ -248,30 +248,86 @@ class SheetController extends ChangeNotifier {
   List<SheetRow> get drafts => _rows.where((r) => r.isDraft).toList();
   int get totalRowCount => _rows.length;
 
-  /// Load rows from the host. Unsaved draft rows are kept at the end.
+  /// Load rows from the host. Unsaved draft rows are kept (at their insert
+  /// position, or at the end).
   ///
   /// When the set of row ids is unchanged (an in-place refresh after a save)
   /// the current filter/sort order and selection are kept, so rows don't jump
-  /// while someone is working.
+  /// while someone is working. When rows were added or removed (someone
+  /// inserted a row above yours), the selection, the open editor and the
+  /// copy marker follow their rows by id, so an edit never lands on the row
+  /// that slid into its old position.
   void setRows(List<SheetRow> rows) {
-    final drafts = _rows.where((r) => r.isDraft && !rows.any((n) => n.id == r.id));
+    final incoming = {for (final r in rows) r.id};
+    final drafts = _rows.where((r) => r.isDraft && !incoming.contains(r.id));
     final next = [...rows, ...drafts];
     final sameIds =
         _view != null &&
         next.length == _rows.length &&
         next.every((r) => _byId.containsKey(r.id));
-    _rows = next;
-    _byId
-      ..clear()
-      ..addEntries(_rows.map((r) => MapEntry(r.id, r)));
     if (sameIds) {
+      _rows = next;
+      _byId
+        ..clear()
+        ..addEntries(_rows.map((r) => MapEntry(r.id, r)));
       // Swap row objects inside the cached view without re-sorting.
       _view = _view!.map((r) => _byId[r.id] ?? r).toList();
     } else {
-      _invalidateView();
+      _keepSelectionByRowId(() {
+        _rows = next;
+        _byId
+          ..clear()
+          ..addEntries(_rows.map((r) => MapEntry(r.id, r)));
+        _invalidateView();
+      });
       _checked.removeWhere((id) => !_byId.containsKey(id));
     }
     notifyListeners();
+  }
+
+  /// Runs [change] (which reorders/adds/removes view rows) and then points
+  /// the selection, the editor and the copy marker back at the same rows.
+  void _keepSelectionByRowId(void Function() change) {
+    String? idAt(CellRef? ref) => ref == null ? null : rowAt(ref.row)?.id;
+    String? keyAt(CellRef? ref) => ref == null ? null : columnAt(ref.col)?.key;
+    final anchorId = idAt(_anchor), anchorKey = keyAt(_anchor);
+    final focusId = idAt(_focus), focusKey = keyAt(_focus);
+    final editId = idAt(_editing), editKey = keyAt(_editing);
+    final copy = _copyRange;
+    final copyTop = copy == null ? null : rowAt(copy.top)?.id;
+    change();
+    CellRef? find(String? id, String? key) {
+      if (id == null || key == null) return null;
+      final r = viewIndexOf(id);
+      final c = columnIndexOf(key);
+      return r < 0 || c < 0 ? null : CellRef(r, c);
+    }
+
+    final focus = find(focusId, focusKey);
+    final anchor = find(anchorId, anchorKey);
+    _focus = focus;
+    _anchor = focus == null ? null : (anchor ?? focus);
+    if (_editing != null) {
+      final edit = find(editId, editKey);
+      if (edit == null) {
+        _editing = null;
+        _editSeed = null;
+        editError = null;
+      } else {
+        _editing = edit;
+      }
+    }
+    if (copy != null) {
+      final top = copyTop == null ? -1 : viewIndexOf(copyTop);
+      _copyRange = top < 0
+          ? null
+          : SheetRange(
+              top,
+              copy.left,
+              math.min(top + copy.rowCount - 1, rowCount - 1),
+              copy.right,
+            );
+    }
   }
 
   /// Apply a row another user saved, keeping cells in [keepKeys] (this
@@ -319,11 +375,49 @@ class SheetController extends ChangeNotifier {
   /// Remove rows (e.g. drafts after they were saved).
   void removeRows(Iterable<String> ids) {
     final set = ids.toSet();
-    _rows.removeWhere((r) => set.contains(r.id));
-    set.forEach(_byId.remove);
+    _keepSelectionByRowId(() {
+      _rows.removeWhere((r) => set.contains(r.id));
+      set.forEach(_byId.remove);
+      _invalidateView();
+    });
     _checked.removeAll(set);
-    _invalidateView();
     notifyListeners();
+  }
+
+  /// Add a draft row next to [anchorId] (above or below it), or at the end
+  /// of its group / the grid when [anchorId] is null. Nothing is saved and no
+  /// other row is renumbered until the host saves the draft. Selects
+  /// [focusKey] on the new row.
+  SheetRow insertDraft(
+    SheetRow draft, {
+    String? anchorId,
+    bool above = false,
+    String? focusKey,
+  }) {
+    draft
+      ..isDraft = true
+      ..anchorId = anchorId
+      ..anchorAbove = above;
+    _rows.add(draft);
+    _byId[draft.id] = draft;
+    final group = groupOf?.call(draft);
+    if (group != null) _collapsed.remove(group);
+    _invalidateView();
+    final r = viewIndexOf(draft.id);
+    final c = focusKey == null ? 0 : math.max(0, columnIndexOf(focusKey));
+    if (r >= 0 && colCount > 0) {
+      _anchor = _focus = CellRef(r, c);
+      _editing = null;
+    }
+    _undo.add(SheetChangeBatch(
+      source: SheetChangeSource.edit,
+      changes: [],
+      addedRows: [draft],
+    ));
+    if (_undo.length > maxUndo) _undo.removeAt(0);
+    _redo.clear();
+    notifyListeners();
+    return draft;
   }
 
   SheetRow? _newDraft() {
@@ -343,13 +437,36 @@ class SheetController extends ChangeNotifier {
   List<SheetSort> get sorts => List.unmodifiable(_sorts);
   int get activeFilterCount => _filters.values.where((f) => f.isActive).length;
 
-  /// Visible rows: filtered and sorted. Drafts always stay at the bottom.
-  /// Not recomputed by cell edits, so an edited row never jumps away.
-  List<SheetRow> get viewRows => _view ??= _computeView();
+  /// Visible rows: filtered and sorted, minus rows of collapsed groups.
+  /// Drafts sit next to the row they were inserted at, else at the bottom
+  /// (of their group). Not recomputed by cell edits, so an edited row never
+  /// jumps away.
+  List<SheetRow> get viewRows {
+    if (_view == null) _computeView();
+    return _view!;
+  }
+
+  /// The body's lines: group headers interleaved with [viewRows]. Without
+  /// grouping it is just the rows.
+  List<SheetDisplayItem> get displayItems {
+    if (_view == null) _computeView();
+    return _display!;
+  }
+
+  /// Body line of view row [viewRow] (rows sit below their group header).
+  int displayIndexOfRow(int viewRow) {
+    if (_view == null) _computeView();
+    if (viewRow < 0 || viewRow >= _displayOfRow!.length) return viewRow;
+    return _displayOfRow![viewRow];
+  }
 
   void _invalidateView() {
     _view = null;
+    _display = null;
+    _displayOfRow = null;
+    _groupRows = null;
     _findMatches = null;
+    _copyRange = null;
   }
 
   /// Re-run filters and sorting over the current values (toolbar "Reapply").
@@ -359,32 +476,186 @@ class SheetController extends ChangeNotifier {
     notifyListeners();
   }
 
-  List<SheetRow> _computeView() {
+  // ─── Groups (e.g. production packages) ─────────────────────────────────
+  List<SheetDisplayItem>? _display;
+  List<int>? _displayOfRow;
+  Map<String, List<SheetRow>>? _groupRows;
+  final Set<String> _collapsed = {};
+
+  /// The group a row belongs to (e.g. its package id); null = no group.
+  /// Rows arrive from the host already in group order; groups keep that
+  /// order and sorting only reorders rows *inside* a group.
+  String? Function(SheetRow row)? groupOf;
+
+  /// Header text for a group, given its rows (filtered, collapsed included).
+  SheetGroupLabel Function(String key, List<SheetRow> rows)? groupLabel;
+
+  /// Column keys that always sort inside groups, even with [grouping] off
+  /// (e.g. S.No, which only means something within its package).
+  Set<String> groupScopedSortKeys = const {};
+
+  bool _grouping = true;
+
+  /// Show group headers and keep sorting inside groups.
+  bool get grouping => _grouping && groupOf != null;
+  set grouping(bool on) {
+    if (on == _grouping) return;
+    _keepSelectionByRowId(() {
+      _grouping = on;
+      _invalidateView();
+    });
+    notifyListeners();
+  }
+
+  bool isCollapsed(String key) => _collapsed.contains(key);
+  Set<String> get collapsedGroups => Set.unmodifiable(_collapsed);
+
+  /// Rows of a group in the current view order (filters applied; rows of a
+  /// collapsed group included).
+  List<SheetRow> rowsOfGroup(String key) {
+    if (_view == null) _computeView();
+    return _groupRows![key] ?? const [];
+  }
+
+  SheetGroupLabel labelOfGroup(String key) =>
+      groupLabel?.call(key, rowsOfGroup(key)) ?? SheetGroupLabel(title: key);
+
+  void setGroupCollapsed(String key, bool collapsed) {
+    if (collapsed == _collapsed.contains(key)) return;
+    _keepSelectionByRowId(() {
+      collapsed ? _collapsed.add(key) : _collapsed.remove(key);
+      _invalidateView();
+    });
+    notifyListeners();
+  }
+
+  void toggleGroup(String key) =>
+      setGroupCollapsed(key, !_collapsed.contains(key));
+
+  void setAllGroupsCollapsed(bool collapsed) {
+    _keepSelectionByRowId(() {
+      if (collapsed) {
+        if (_view == null) _computeView();
+        _collapsed.addAll(_groupRows!.keys);
+      } else {
+        _collapsed.clear();
+      }
+      _invalidateView();
+    });
+    notifyListeners();
+  }
+
+  List<SheetRow> _sorted(List<SheetRow> rows) {
+    if (_sorts.isEmpty || rows.length < 2) return rows;
+    final indexed = rows.asMap().entries.toList();
+    indexed.sort((a, b) {
+      for (final s in _sorts) {
+        final col = _colByKey[s.key];
+        if (col == null) continue;
+        final va = a.value.values[s.key];
+        final vb = b.value.values[s.key];
+        // Blanks last in both directions.
+        final blankA = SheetValues.isBlank(va);
+        final blankB = SheetValues.isBlank(vb);
+        if (blankA != blankB) return blankA ? 1 : -1;
+        var c = SheetValues.compare(col, va, vb);
+        if (!s.ascending) c = -c;
+        if (c != 0) return c;
+      }
+      return a.key.compareTo(b.key); // stable
+    });
+    return [for (final e in indexed) e.value];
+  }
+
+  /// Sorting runs inside each group (groups keep the host's order) when the
+  /// grid is grouped, or when a group-scoped column (S.No) is sorted.
+  bool get _sortInsideGroups =>
+      groupOf != null &&
+      (grouping || _sorts.any((s) => groupScopedSortKeys.contains(s.key)));
+
+  void _computeView() {
     final base = _rows.where((r) => !r.isDraft).where(_passesFilters).toList();
-    if (_sorts.isNotEmpty) {
-      final indexed = base.asMap().entries.toList();
-      indexed.sort((a, b) {
-        for (final s in _sorts) {
-          final col = _colByKey[s.key];
-          if (col == null) continue;
-          final va = a.value.values[s.key];
-          final vb = b.value.values[s.key];
-          // Blanks last in both directions.
-          final blankA = SheetValues.isBlank(va);
-          final blankB = SheetValues.isBlank(vb);
-          if (blankA != blankB) return blankA ? 1 : -1;
-          var c = SheetValues.compare(col, va, vb);
-          if (!s.ascending) c = -c;
-          if (c != 0) return c;
-        }
-        return a.key.compareTo(b.key); // stable
-      });
-      return [
-        ...indexed.map((e) => e.value),
-        ..._rows.where((r) => r.isDraft),
-      ];
+    final group = groupOf;
+    List<SheetRow> ordered;
+    if (group != null && _sortInsideGroups && _sorts.isNotEmpty) {
+      final order = <String?>[];
+      final members = <String?, List<SheetRow>>{};
+      for (final r in base) {
+        final k = group(r);
+        members.putIfAbsent(k, () {
+          order.add(k);
+          return <SheetRow>[];
+        }).add(r);
+      }
+      ordered = [for (final k in order) ..._sorted(members[k]!)];
+    } else {
+      ordered = _sorted(base);
     }
-    return [...base, ..._rows.where((r) => r.isDraft)];
+    ordered = _placeDrafts(ordered);
+
+    final view = <SheetRow>[];
+    final display = <SheetDisplayItem>[];
+    final displayOfRow = <int>[];
+    final groupRows = <String, List<SheetRow>>{};
+    final grouped = grouping;
+    Object? current = const Object(); // matches no key
+    for (final r in ordered) {
+      final k = group?.call(r);
+      if (k != null) groupRows.putIfAbsent(k, () => []).add(r);
+      if (grouped && k != current) {
+        current = k;
+        if (k != null) display.add(SheetDisplayItem.header(k));
+      }
+      if (grouped && k != null && _collapsed.contains(k)) continue;
+      displayOfRow.add(display.length);
+      display.add(SheetDisplayItem.row(view.length, k));
+      view.add(r);
+    }
+    _view = view;
+    _display = display;
+    _displayOfRow = displayOfRow;
+    _groupRows = groupRows;
+  }
+
+  /// Put draft rows next to the row they were inserted at; the rest go to
+  /// the end of their group, or the end of the grid.
+  List<SheetRow> _placeDrafts(List<SheetRow> rows) {
+    final drafts = _rows.where((r) => r.isDraft).toList();
+    if (drafts.isEmpty) return rows;
+    final out = [...rows];
+    final group = groupOf;
+    for (final d in drafts) {
+      final anchor = d.anchorId;
+      if (anchor != null) {
+        final at = out.indexWhere((r) => r.id == anchor);
+        if (at >= 0) {
+          if (d.anchorAbove) {
+            out.insert(at, d);
+          } else {
+            var j = at + 1;
+            // After earlier drafts inserted below the same row.
+            while (j < out.length &&
+                out[j].isDraft &&
+                out[j].anchorId == anchor &&
+                !out[j].anchorAbove) {
+              j++;
+            }
+            out.insert(j, d);
+          }
+          continue;
+        }
+      }
+      final k = group?.call(d);
+      if (k != null) {
+        final last = out.lastIndexWhere((r) => group!(r) == k);
+        if (last >= 0) {
+          out.insert(last + 1, d);
+          continue;
+        }
+      }
+      out.add(d);
+    }
+    return out;
   }
 
   bool _passesFilters(SheetRow row, {String? exceptKey}) {
@@ -524,6 +795,8 @@ class SheetController extends ChangeNotifier {
       ],
       'anchor': cellId(_anchor),
       'focus': cellId(_focus),
+      'collapsed': _collapsed.toList(),
+      'grouping': _grouping,
       'checked': _checked.where((id) => !(_byId[id]?.isDraft ?? false)).toList(),
     };
   }
@@ -551,6 +824,13 @@ class SheetController extends ChangeNotifier {
               SheetSort(s['key'].toString(), ascending: s['asc'] != false),
         ]);
     }
+    final collapsed = json['collapsed'];
+    if (collapsed is List) {
+      _collapsed
+        ..clear()
+        ..addAll(collapsed.map((e) => e.toString()));
+    }
+    if (json['grouping'] is bool) _grouping = json['grouping'] as bool;
     _invalidateView();
     if (selection) restoreSelection(json, notify: false);
     notifyListeners();
@@ -1055,14 +1335,17 @@ class SheetController extends ChangeNotifier {
   /// Ensure there are view rows up to [viewRow], adding drafts as needed.
   List<SheetRow> _growTo(int viewRow) {
     final added = <SheetRow>[];
-    while (viewRows.length <= viewRow) {
+    final missing = viewRow - viewRows.length + 1;
+    for (var i = 0; i < missing; i++) {
       final draft = _newDraft();
       if (draft == null) break; // host doesn't allow new rows here
       _rows.add(draft);
       _byId[draft.id] = draft;
-      _view!.add(draft); // drafts live at the end of the view
       added.add(draft);
     }
+    // Unanchored drafts go to the end of the view, so the rows above (and
+    // the selection) keep their indexes.
+    if (added.isNotEmpty) _invalidateView();
     return added;
   }
 
@@ -1146,14 +1429,29 @@ class SheetController extends ChangeNotifier {
     return report;
   }
 
-  /// Texts of the selection, as shown (for Ctrl+C).
+  /// Texts of the selected cells, as shown (for Ctrl+C). Whole cells are
+  /// copied — never a part of a cell's text — and the copied range gets the
+  /// dashed "copy" outline until Esc or the next edit (Excel).
   List<List<String>> copySelection() {
     final sel = selection;
     if (sel == null) return const [];
+    _copyRange = sel;
+    notifyListeners();
     return [
       for (var r = sel.top; r <= sel.bottom; r++)
         [for (var c = sel.left; c <= sel.right; c++) displayAt(r, c)],
     ];
+  }
+
+  SheetRange? _copyRange;
+
+  /// The range last copied (dashed outline), or null.
+  SheetRange? get copyRange => _copyRange;
+
+  void clearCopyRange() {
+    if (_copyRange == null) return;
+    _copyRange = null;
+    notifyListeners();
   }
 
   /// Delete key: blank every editable selected cell.
@@ -1244,27 +1542,41 @@ class SheetController extends ChangeNotifier {
     return report;
   }
 
-  /// Ctrl+D / Ctrl+R: copy the first row/column of the selection over it.
+  /// Ctrl+D / Ctrl+R (Excel):
+  /// * several rows (columns) selected: the first row (column) of the
+  ///   selection is copied over the rest of it;
+  /// * a single row (column) selected: the cells take the values of the row
+  ///   just above (the column just left of) the selection.
   Future<SheetApplyReport> fillDownOrRight({required bool down}) async {
     final report = SheetApplyReport();
     final sel = selection;
     if (sel == null) return report;
     final changes = <SheetCellChange>[];
     if (down) {
-      if (sel.rowCount < 2) return report;
+      final fromAbove = sel.rowCount < 2;
+      final source = fromAbove ? sel.top - 1 : sel.top;
+      if (source < 0) {
+        onMessage?.call('Nothing above to fill down from.');
+        return report;
+      }
       for (var c = sel.left; c <= sel.right; c++) {
         final col = columnAt(c)!;
-        final text = SheetValues.editText(col, valueAt(sel.top, c));
-        for (var r = sel.top + 1; r <= sel.bottom; r++) {
+        final text = SheetValues.editText(col, valueAt(source, c));
+        for (var r = fromAbove ? sel.top : sel.top + 1; r <= sel.bottom; r++) {
           _queue(changes, report, rowAt(r)!, col, text);
         }
       }
     } else {
-      if (sel.colCount < 2) return report;
+      final fromLeft = sel.colCount < 2;
+      final sourceCol = fromLeft ? sel.left - 1 : sel.left;
+      if (sourceCol < 0) {
+        onMessage?.call('Nothing on the left to fill right from.');
+        return report;
+      }
       for (var r = sel.top; r <= sel.bottom; r++) {
-        final source = columnAt(sel.left)!;
-        final value = valueAt(r, sel.left);
-        for (var c = sel.left + 1; c <= sel.right; c++) {
+        final source = columnAt(sourceCol)!;
+        final value = valueAt(r, sourceCol);
+        for (var c = fromLeft ? sel.left : sel.left + 1; c <= sel.right; c++) {
           final col = columnAt(c)!;
           final text = col.type == source.type
               ? SheetValues.editText(col, value)

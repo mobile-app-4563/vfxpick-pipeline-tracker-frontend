@@ -30,9 +30,7 @@ class _BiddingScreenState extends State<BiddingScreen> {
     if (iso == null || iso.isEmpty) return '—';
     final d = DateTime.tryParse(iso);
     if (d == null) return iso;
-    // Month + day only — the years are always skipped, so a bid date is never
-    // rendered as a month-year (which reads as the year, not the day).
-    return monthDayLabel(d);
+    return displayDate(d); // "13-Dec-2026"
   }
 
   /// Live numbers for the page header.

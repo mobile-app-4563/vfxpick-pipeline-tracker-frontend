@@ -41,7 +41,61 @@ class SheetRow {
   /// Host payload (e.g. the ShotModel the row was built from).
   Object? data;
 
+  /// Drafts only: the row this draft was inserted next to ("Insert row
+  /// above/below"). The draft stays on screen at that spot, without shifting
+  /// anybody's row numbers, until the host saves it. Null = at the end (of
+  /// its group, when the grid is grouped).
+  String? anchorId;
+
+  /// Drafts only: true when inserted above [anchorId], false when below.
+  bool anchorAbove = false;
+
   Object? operator [](String key) => values[key];
+}
+
+/// One line of the grid's body: a group header (e.g. a package) or a data
+/// row. Rows index [SheetController.viewRows].
+@immutable
+class SheetDisplayItem {
+  const SheetDisplayItem.header(this.groupKey) : row = -1;
+  const SheetDisplayItem.row(this.row, this.groupKey);
+
+  /// Index into the view rows; -1 for a header.
+  final int row;
+
+  /// The group this line belongs to (null = ungrouped row).
+  final String? groupKey;
+
+  bool get isHeader => row < 0;
+}
+
+/// What a group header shows.
+@immutable
+class SheetGroupLabel {
+  const SheetGroupLabel({required this.title, this.subtitle});
+  final String title;
+  final String? subtitle;
+}
+
+/// An extra entry in the grid's right-click menu for a row (e.g. "Insert
+/// row above"). Built by the host for the clicked row and column.
+@immutable
+class SheetRowAction {
+  const SheetRowAction({
+    required this.label,
+    required this.icon,
+    required this.onSelected,
+    this.enabled = true,
+    this.danger = false,
+    this.shortcut = '',
+  });
+
+  final String label;
+  final IconData icon;
+  final VoidCallback onSelected;
+  final bool enabled;
+  final bool danger;
+  final String shortcut;
 }
 
 typedef SheetRowPredicate = bool Function(SheetRow row);

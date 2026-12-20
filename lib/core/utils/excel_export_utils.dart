@@ -1,4 +1,5 @@
 import 'package:excel/excel.dart';
+import 'excel_date_utils.dart';
 
 class ExcelExportUtils {
   static CellStyle titleCellStyle() {
@@ -131,10 +132,7 @@ class ExcelExportUtils {
 
   static String formatDate(DateTime? date) {
     if (date == null) return '';
-    final dd = date.day.toString().padLeft(2, '0');
-    final mm = date.month.toString().padLeft(2, '0');
-    final yyyy = date.year.toString().padLeft(4, '0');
-    return '$yyyy-$mm-$dd';
+    return displayDate(date); // "13-Dec-2026"
   }
 
   static String buildExportFileName({

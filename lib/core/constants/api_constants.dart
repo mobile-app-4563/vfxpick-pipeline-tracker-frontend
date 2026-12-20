@@ -83,6 +83,7 @@ class ApiConstants {
   static const String production = '/production';
   static const String productionGrid = '/production/grid';
   static const String productionGridSync = '/production/grid/sync';
+  static const String productionGridPackages = '/production/grid/packages';
   static const String productionGridFilterOptions =
       '/production/grid/filter-options';
   static const String productionGridBulkUpsert = '/production/grid/bulk-upsert';

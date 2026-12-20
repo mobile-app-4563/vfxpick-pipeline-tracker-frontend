@@ -4,6 +4,7 @@ import '../../core/constants/app_colors.dart';
 import '../../core/models/production_concern_model.dart';
 import '../../core/utils/size_config.dart';
 import 'gradient_box_border.dart';
+import '../../core/utils/excel_date_utils.dart';
 
 /// ProductionPickoutWidget displays a production concern card with the same
 /// priority highlighting used by [TodaysPickoutWidget] for shot pickouts.
@@ -46,7 +47,7 @@ class ProductionPickoutWidget extends StatelessWidget {
   /// Format date for display
   String _formatDate(DateTime? date) {
     if (date == null) return 'N/A';
-    return '${date.day}/${date.month}/${date.year}';
+    return displayDate(date);
   }
 
   /// Show/shot reference shown under the concern type

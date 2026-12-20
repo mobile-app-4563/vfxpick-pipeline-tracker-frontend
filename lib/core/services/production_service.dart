@@ -328,10 +328,32 @@ class ProductionService {
     }
   }
 
+  /// Packages (client deliveries) in grid order, newest first, each with
+  /// `packageId`, `client`, `packageName`, `receivedDate`, `coordinator`,
+  /// `month`, `clientForRef` and `rowCount`.
+  Future<Map<String, dynamic>> getProductionGridPackages() async {
+    try {
+      final response = await _api.get(ApiConstants.productionGridPackages);
+      if (response['success'] == true) return response;
+      return {
+        'success': false,
+        'error': response['error'] ?? 'Failed to fetch packages',
+      };
+    } catch (e) {
+      debugPrint('ProductionService.getProductionGridPackages error: $e');
+      return {'success': false, 'error': 'Failed to fetch packages: $e'};
+    }
+  }
+
   /// Manually create a single production-grid row (a shot).
   ///
   /// [row] contains the 16 editable grid fields plus `client` / `show`
   /// (names) and/or `showId`, `shotCode` and `tasks` (department).
+  ///
+  /// Position (optional): `packageId` appends to that package;
+  /// `anchorId` + `placement` (`above` / `below`) inserts next to that row,
+  /// shifting the rows after it in its package down by one S.No. The
+  /// response has the new `shotId`, `packageId` and `sNo`.
   Future<Map<String, dynamic>> createProductionGridRow(
     Map<String, dynamic> row,
   ) async {

@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/services/presence_service.dart';
 import 'sheet_clipboard.dart';
+import 'sheet_clipboard_html.dart';
 import 'sheet_controller.dart';
 import 'sheet_dialogs.dart';
 import 'sheet_models.dart';
@@ -35,6 +36,8 @@ const _kMuted = Color(0xFF94A3B8);
 const _kSelect = AppColors.brandGreen;
 const _kDirty = Color(0xFFF59E0B);
 const _kError = Color(0xFFEF4444);
+const _kGroupBg = Color(0xFF15233B);
+const _kGroupLine = Color(0x553EBA02);
 const _kCheckboxWidth = 38.0;
 const _kScrollbarGutter = 14.0;
 
@@ -67,6 +70,9 @@ class SheetGrid extends StatefulWidget {
     this.toolbarTrailing = const [],
     this.rowLabel,
     this.emptyMessage = 'No rows to show.',
+    this.rowActions,
+    this.groupActions,
+    this.statusTrailing = const [],
   });
 
   final SheetController controller;
@@ -94,6 +100,16 @@ class SheetGrid extends StatefulWidget {
   /// Title for a row in dialogs (e.g. its Shot ID).
   final String Function(SheetRow row)? rowLabel;
   final String emptyMessage;
+
+  /// Extra right-click entries for a row (e.g. Insert row above / below).
+  final List<SheetRowAction> Function(SheetRow row, SheetColumn column)?
+  rowActions;
+
+  /// Extra right-click entries for a group header (e.g. Add row to package).
+  final List<SheetRowAction> Function(String groupKey)? groupActions;
+
+  /// Widgets at the right end of the status bar (e.g. a pager).
+  final List<Widget> statusTrailing;
 
   @override
   State<SheetGrid> createState() => _SheetGridState();
@@ -126,13 +142,17 @@ class _Geometry {
 }
 
 class _Hit {
-  const _Hit({this.cell, this.checkboxRow, this.header = false});
+  const _Hit({this.cell, this.checkboxRow, this.header = false, this.group});
   final CellRef? cell;
   final int? checkboxRow;
   final bool header;
+
+  /// A group header line was hit (its key).
+  final String? group;
 }
 
-class _SheetGridState extends State<SheetGrid> {
+class _SheetGridState extends State<SheetGrid>
+    implements SheetClipboardTarget {
   final ScrollController _vMain = ScrollController();
   final ScrollController _vPinned = ScrollController();
   final ScrollController _h = ScrollController();
@@ -187,8 +207,46 @@ class _SheetGridState extends State<SheetGrid> {
     _vMain.addListener(_scheduleStateSave);
     _h.addListener(_scheduleStateSave);
     _attach(widget.controller, widget.presence);
+    _gridFocus.addListener(_onGridFocusChange);
     _loadLayout();
     if (kIsWeb) BrowserContextMenu.disableContextMenu();
+  }
+
+  /// While the grid itself has keyboard focus (not a cell editor or a text
+  /// box), the browser's copy / cut / paste events come to the grid.
+  void _onGridFocusChange() {
+    if (_gridFocus.hasFocus && _active) {
+      setClipboardTarget(this);
+    } else if (clipboardTarget == this) {
+      setClipboardTarget(null);
+    }
+  }
+
+  bool get _ownsClipboard =>
+      mounted && _active && _gridFocus.hasPrimaryFocus && ctrl.editing == null;
+
+  // Set when Ctrl+C/X/V was pressed and the browser's event is awaited; if
+  // the event never comes, the platform clipboard is used instead.
+  Timer? _clipboardFallback;
+
+  @override
+  ({String text, String html})? onClipboardCopy({required bool cut}) {
+    if (!_ownsClipboard || ctrl.selection == null) return null;
+    _clipboardFallback?.cancel();
+    final matrix = ctrl.copySelection();
+    if (matrix.isEmpty) return null;
+    SheetClipboard.remember(matrix);
+    _afterCopy(matrix, cut: cut);
+    return (text: SheetClipboard.toTsv(matrix), html: SheetClipboard.toHtml(matrix));
+  }
+
+  @override
+  bool onClipboardPaste(String? text, String? html) {
+    if (!_ownsClipboard) return false;
+    _clipboardFallback?.cancel();
+    final matrix = SheetClipboard.fromClipboard(text, html);
+    _pasteMatrix(matrix);
+    return true;
   }
 
   @override
@@ -206,6 +264,7 @@ class _SheetGridState extends State<SheetGrid> {
       }
       widget.presence?.focus(null, null);
       _lastPresenceFocus = null;
+      if (clipboardTarget == this) setClipboardTarget(null);
       if (kIsWeb) BrowserContextMenu.enableContextMenu();
     } else {
       if (kIsWeb) BrowserContextMenu.disableContextMenu();
@@ -245,6 +304,9 @@ class _SheetGridState extends State<SheetGrid> {
   @override
   void dispose() {
     _detach(widget.controller, widget.presence);
+    if (clipboardTarget == this) setClipboardTarget(null);
+    _gridFocus.removeListener(_onGridFocusChange);
+    _clipboardFallback?.cancel();
     if (kIsWeb && _active) BrowserContextMenu.enableContextMenu();
     _autoScroll?.cancel();
     _statusTimer?.cancel();
@@ -451,14 +513,30 @@ class _SheetGridState extends State<SheetGrid> {
   /// [clamp] (while dragging) positions outside the data snap to the edge.
   _Hit? _hitAt(Offset p, {bool clamp = false}) {
     final g = _geom;
-    if (ctrl.rowCount == 0 || g.cols.isEmpty) return null;
+    final lines = ctrl.displayItems;
+    if (lines.isEmpty || g.cols.isEmpty) return null;
     final y = p.dy - widget.headerHeight;
     if (y < 0 && !clamp) return const _Hit(header: true);
-    var row = ((math.max(0.0, y) + _vOffset) / widget.rowHeight).floor();
-    if (row >= ctrl.rowCount) {
+    var line = ((math.max(0.0, y) + _vOffset) / widget.rowHeight).floor();
+    if (line >= lines.length) {
       if (!clamp) return null;
-      row = ctrl.rowCount - 1;
+      line = lines.length - 1;
     }
+    var item = lines[line];
+    if (item.isHeader) {
+      if (!clamp) return _Hit(group: item.groupKey);
+      // Dragging across a group header: snap to the nearest row.
+      SheetDisplayItem? near;
+      for (var i = line + 1; i < lines.length && near == null; i++) {
+        if (!lines[i].isHeader) near = lines[i];
+      }
+      for (var i = line - 1; i >= 0 && near == null; i--) {
+        if (!lines[i].isHeader) near = lines[i];
+      }
+      if (near == null) return null;
+      item = near;
+    }
+    final row = item.row;
     int col;
     if (p.dx < g.pinnedPaneWidth) {
       if (p.dx < g.checkW) {
@@ -496,7 +574,10 @@ class _SheetGridState extends State<SheetGrid> {
   /// A cell's rectangle in pane coordinates.
   Rect _cellRect(CellRef ref) {
     final g = _geom;
-    final top = widget.headerHeight + ref.row * widget.rowHeight - _vOffset;
+    final top =
+        widget.headerHeight +
+        ctrl.displayIndexOfRow(ref.row) * widget.rowHeight -
+        _vOffset;
     final left = ref.col < g.pinnedCount
         ? g.starts[ref.col]
         : g.pinnedPaneWidth + g.starts[ref.col] - _hOffset;
@@ -515,7 +596,7 @@ class _SheetGridState extends State<SheetGrid> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (_vMain.hasClients) {
-        final top = ref.row * widget.rowHeight;
+        final top = ctrl.displayIndexOfRow(ref.row) * widget.rowHeight;
         final bottom = top + widget.rowHeight;
         final view = _bodyHeight - _kScrollbarGutter;
         if (top < _vMain.offset) {
@@ -565,6 +646,18 @@ class _SheetGridState extends State<SheetGrid> {
     if (ctrl.editing != null) {
       final ok = _editorKey.currentState?.commitFromOutside() ?? true;
       if (!ok) return;
+    }
+
+    // Group header: click collapses / expands, right-click opens its menu.
+    final group = hit.group;
+    if (group != null) {
+      if (e.buttons == kSecondaryMouseButton) {
+        _showGroupMenu(e.position, group);
+      } else if (e.buttons == kPrimaryMouseButton) {
+        _gridFocus.requestFocus();
+        ctrl.toggleGroup(group);
+      }
+      return;
     }
 
     if (e.buttons == kSecondaryMouseButton) {
@@ -757,13 +850,38 @@ class _SheetGridState extends State<SheetGrid> {
         if (isDown) ctrl.redo();
         return KeyEventResult.handled;
       }
+      // Copy / cut / paste whole cells. On web the browser's own copy and
+      // paste events carry the data (they work without a permission prompt
+      // and on plain-http hosts), so the key is left to the browser and the
+      // platform clipboard is only a fallback if no event arrives.
       if (key == LogicalKeyboardKey.keyC || key == LogicalKeyboardKey.keyX) {
-        if (isDown) _copy(cut: key == LogicalKeyboardKey.keyX);
-        return KeyEventResult.handled;
+        final cut = key == LogicalKeyboardKey.keyX;
+        if (!hasClipboardEvents) {
+          if (isDown) _copy(cut: cut);
+          return KeyEventResult.handled;
+        }
+        if (isDown) {
+          _clipboardFallback?.cancel();
+          _clipboardFallback = Timer(
+            const Duration(milliseconds: 150),
+            () => _copy(cut: cut),
+          );
+        }
+        return KeyEventResult.skipRemainingHandlers;
       }
       if (key == LogicalKeyboardKey.keyV) {
-        if (isDown) _paste();
-        return KeyEventResult.handled;
+        if (!hasClipboardEvents) {
+          if (isDown) _paste();
+          return KeyEventResult.handled;
+        }
+        if (isDown) {
+          _clipboardFallback?.cancel();
+          _clipboardFallback = Timer(
+            const Duration(milliseconds: 150),
+            _paste,
+          );
+        }
+        return KeyEventResult.skipRemainingHandlers;
       }
       if (key == LogicalKeyboardKey.keyA) {
         ctrl.selectAll();
@@ -852,6 +970,10 @@ class _SheetGridState extends State<SheetGrid> {
       return KeyEventResult.handled;
     }
     if (key == LogicalKeyboardKey.escape) {
+      if (ctrl.copyRange != null) {
+        ctrl.clearCopyRange();
+        return KeyEventResult.handled;
+      }
       if (_findOpen) {
         _closeFind();
         return KeyEventResult.handled;
@@ -880,17 +1002,27 @@ class _SheetGridState extends State<SheetGrid> {
     return KeyEventResult.ignored;
   }
 
+  /// Copies the selected cells (whole cells, as shown) to the clipboard.
   Future<void> _copy({bool cut = false}) async {
     final matrix = ctrl.copySelection();
     if (matrix.isEmpty) return;
-    await SheetClipboard.write(matrix);
+    try {
+      await SheetClipboard.write(matrix);
+    } catch (_) {
+      // The cells are still remembered for pasting inside the app.
+    }
+    await _afterCopy(matrix, cut: cut);
+  }
+
+  Future<void> _afterCopy(List<List<String>> matrix, {required bool cut}) async {
     final n = matrix.length * matrix.first.length;
     if (cut) {
       final r = await ctrl.clearSelectionCells();
+      ctrl.clearCopyRange();
       _showStatus('Cut $n cell(s) (${r.written} cleared)');
     } else {
       _showStatus(
-        'Copied $n cell(s) — paste into Excel, Sheets or another row',
+        'Copied $n cell(s) — paste into Excel, Sheets or other cells (Esc clears)',
       );
     }
   }
@@ -904,7 +1036,19 @@ class _SheetGridState extends State<SheetGrid> {
       _showStatus('This grid is read-only for your role.', error: true);
       return;
     }
-    final matrix = await SheetClipboard.read();
+    await _pasteMatrix(await SheetClipboard.read());
+  }
+
+  /// Pastes cells at the selection (top-left = the selected cell).
+  Future<void> _pasteMatrix(List<List<String>>? matrix) async {
+    if (ctrl.selection == null) {
+      _showStatus('Select a cell to paste into.');
+      return;
+    }
+    if (ctrl.readOnly) {
+      _showStatus('This grid is read-only for your role.', error: true);
+      return;
+    }
     if (matrix == null || matrix.isEmpty) {
       _showStatus('The clipboard is empty.');
       return;
@@ -958,6 +1102,7 @@ class _SheetGridState extends State<SheetGrid> {
     if (row == null || col == null) return;
     final canEdit = !ctrl.readOnly;
     final hasHistory = widget.gridId != null && !row.isDraft;
+    final actions = widget.rowActions?.call(row, col) ?? const [];
     final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
     final choice = await showMenu<String>(
       context: context,
@@ -966,6 +1111,18 @@ class _SheetGridState extends State<SheetGrid> {
         Offset.zero & overlay.size,
       ),
       items: [
+        for (var i = 0; i < actions.length; i++)
+          PopupMenuItem(
+            value: 'action:$i',
+            enabled: actions[i].enabled,
+            child: _MenuRow(
+              actions[i].icon,
+              actions[i].label,
+              actions[i].shortcut,
+              danger: actions[i].danger,
+            ),
+          ),
+        if (actions.isNotEmpty) const PopupMenuDivider(),
         if (canEdit)
           const PopupMenuItem(
             value: 'cut',
@@ -1029,6 +1186,11 @@ class _SheetGridState extends State<SheetGrid> {
       ],
     );
     if (!mounted || choice == null) return;
+    if (choice.startsWith('action:')) {
+      actions[int.parse(choice.substring(7))].onSelected();
+      _gridFocus.requestFocus();
+      return;
+    }
     switch (choice) {
       case 'cut':
         await _copy(cut: true);
@@ -1067,6 +1229,58 @@ class _SheetGridState extends State<SheetGrid> {
           },
           field: choice == 'cellHistory' ? col.historyField : null,
         );
+    }
+    _gridFocus.requestFocus();
+  }
+
+  Future<void> _showGroupMenu(Offset global, String group) async {
+    final actions = widget.groupActions?.call(group) ?? const [];
+    final collapsed = ctrl.isCollapsed(group);
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+    final choice = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromRect(
+        global & const Size(1, 1),
+        Offset.zero & overlay.size,
+      ),
+      items: [
+        for (var i = 0; i < actions.length; i++)
+          PopupMenuItem(
+            value: 'action:$i',
+            enabled: actions[i].enabled,
+            child: _MenuRow(
+              actions[i].icon,
+              actions[i].label,
+              actions[i].shortcut,
+              danger: actions[i].danger,
+            ),
+          ),
+        if (actions.isNotEmpty) const PopupMenuDivider(),
+        PopupMenuItem(
+          value: 'toggle',
+          child: _MenuRow(
+            collapsed ? Icons.unfold_more : Icons.unfold_less,
+            collapsed ? 'Expand' : 'Collapse',
+            'Click',
+          ),
+        ),
+        const PopupMenuItem(
+          value: 'collapseAll',
+          child: _MenuRow(Icons.unfold_less_double, 'Collapse all', ''),
+        ),
+        const PopupMenuItem(
+          value: 'expandAll',
+          child: _MenuRow(Icons.unfold_more_double, 'Expand all', ''),
+        ),
+      ],
+    );
+    if (!mounted || choice == null) return;
+    if (choice.startsWith('action:')) {
+      actions[int.parse(choice.substring(7))].onSelected();
+    } else if (choice == 'toggle') {
+      ctrl.toggleGroup(group);
+    } else {
+      ctrl.setAllGroupsCollapsed(choice == 'collapseAll');
     }
     _gridFocus.requestFocus();
   }
@@ -1170,7 +1384,7 @@ class _SheetGridState extends State<SheetGrid> {
                                   Expanded(child: _scrollPane(constraints)),
                                 ],
                               ),
-                              if (ctrl.rowCount == 0)
+                              if (ctrl.displayItems.isEmpty)
                                 Positioned.fill(
                                   top: widget.headerHeight,
                                   child: Center(
@@ -1249,31 +1463,38 @@ class _SheetGridState extends State<SheetGrid> {
               child: ListView.builder(
                 controller: _vPinned,
                 itemExtent: widget.rowHeight,
-                padding: const EdgeInsets.only(bottom: _kScrollbarGutter),
-                itemCount: ctrl.rowCount,
-                itemBuilder: (_, r) => _rowWidget(r, pinned: true),
+                itemCount: ctrl.displayItems.length,
+                itemBuilder: (_, i) => _lineWidget(i, pinned: true),
               ),
             ),
+            // Same height as the horizontal scrollbar's gutter, so both
+            // panes scroll the same distance and stay aligned.
+            const SizedBox(height: _kScrollbarGutter),
           ],
         ),
       ),
     );
   }
 
+  /// The scrolling pane. Its scrollbars live in their own gutters (right and
+  /// bottom) instead of being painted over the cells, and the vertical one
+  /// starts below the header, so they never cover a value, the header or
+  /// each other.
   Widget _scrollPane(BoxConstraints outer) {
     final g = _geom;
-    final paneWidth = math.max(0.0, outer.maxWidth - g.pinnedPaneWidth);
-    final contentWidth = math.max(
-      g.scrollContentWidth + _kScrollbarGutter,
-      paneWidth,
+    final viewWidth = math.max(
+      0.0,
+      outer.maxWidth - g.pinnedPaneWidth - _kScrollbarGutter,
     );
-    return Scrollbar(
-      controller: _vMain,
-      thumbVisibility: true,
-      notificationPredicate: (n) => n.depth == 1,
-      child: Scrollbar(
-        controller: _h,
-        thumbVisibility: true,
+    final contentWidth = math.max(g.scrollContentWidth, viewWidth);
+    final media = MediaQuery.of(context);
+    final body = Padding(
+      padding: const EdgeInsets.only(
+        right: _kScrollbarGutter,
+        bottom: _kScrollbarGutter,
+      ),
+      child: MediaQuery(
+        data: media,
         child: SingleChildScrollView(
           controller: _h,
           scrollDirection: Axis.horizontal,
@@ -1295,13 +1516,36 @@ class _SheetGridState extends State<SheetGrid> {
                   child: ListView.builder(
                     controller: _vMain,
                     itemExtent: widget.rowHeight,
-                    padding: const EdgeInsets.only(bottom: _kScrollbarGutter),
-                    itemCount: ctrl.rowCount,
-                    itemBuilder: (_, r) => _rowWidget(r, pinned: false),
+                    itemCount: ctrl.displayItems.length,
+                    itemBuilder: (_, i) => _lineWidget(i, pinned: false),
                   ),
                 ),
               ],
             ),
+          ),
+        ),
+      ),
+    );
+    // Scrollbars take their track insets from MediaQuery padding.
+    return MediaQuery(
+      data: media.copyWith(
+        padding: EdgeInsets.only(
+          top: widget.headerHeight,
+          bottom: _kScrollbarGutter,
+        ),
+      ),
+      child: Scrollbar(
+        controller: _vMain,
+        thumbVisibility: true,
+        notificationPredicate: (n) => n.depth == 1,
+        child: MediaQuery(
+          data: media.copyWith(
+            padding: const EdgeInsets.only(right: _kScrollbarGutter),
+          ),
+          child: Scrollbar(
+            controller: _h,
+            thumbVisibility: true,
+            child: body,
           ),
         ),
       ),
@@ -1388,7 +1632,7 @@ class _SheetGridState extends State<SheetGrid> {
             ),
             child: Row(
               children: [
-                if (ctrl.isPinned(col.key))
+                if (ctrl.isPinned(col.key) && width >= 110)
                   const Padding(
                     padding: EdgeInsets.only(right: 3),
                     child: Icon(Icons.push_pin, size: 11, color: _kMuted),
@@ -1513,6 +1757,83 @@ class _SheetGridState extends State<SheetGrid> {
   }
 
   // ─── Rows & cells ──────────────────────────────────────────────────────
+  /// One body line: a group header or a data row.
+  Widget _lineWidget(int line, {required bool pinned}) {
+    final lines = ctrl.displayItems;
+    if (line >= lines.length) return const SizedBox.shrink();
+    final item = lines[line];
+    if (item.isHeader) return _groupHeader(item.groupKey!, pinned: pinned);
+    return _rowWidget(item.row, pinned: pinned);
+  }
+
+  Widget _groupHeader(String key, {required bool pinned}) {
+    final collapsed = ctrl.isCollapsed(key);
+    final label = ctrl.labelOfGroup(key);
+    // The label goes in the frozen pane when it is wide enough; otherwise
+    // in the scrolling pane.
+    final labelHere = pinned == (_geom.pinnedPaneWidth >= 180);
+    return Container(
+      height: widget.rowHeight,
+      decoration: const BoxDecoration(
+        color: _kGroupBg,
+        border: Border(
+          top: BorderSide(color: _kGroupLine, width: 1.5),
+          bottom: BorderSide(color: _kHeaderLine),
+        ),
+      ),
+      child: !labelHere
+          ? null
+          : Row(
+              children: [
+                const SizedBox(
+                  width: 3,
+                  height: double.infinity,
+                  child: ColoredBox(color: _kSelect),
+                ),
+                const SizedBox(width: 6),
+                Icon(
+                  collapsed ? Icons.chevron_right : Icons.expand_more,
+                  size: 18,
+                  color: _kHeaderText,
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Tooltip(
+                    message:
+                        '${label.title}${label.subtitle == null ? '' : '\n${label.subtitle}'}'
+                        '\nClick: ${collapsed ? 'expand' : 'collapse'} · Right-click: menu',
+                    waitDuration: const Duration(milliseconds: 700),
+                    child: Text.rich(
+                      TextSpan(
+                        children: [
+                          TextSpan(
+                            text: label.title,
+                            style: const TextStyle(
+                              color: _kText,
+                              fontWeight: FontWeight.w700,
+                              fontSize: 12.5,
+                            ),
+                          ),
+                          if (label.subtitle != null)
+                            TextSpan(
+                              text: '   ${label.subtitle}',
+                              style: const TextStyle(
+                                color: _kMuted,
+                                fontSize: 11.5,
+                              ),
+                            ),
+                        ],
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+    );
+  }
+
   Widget _rowWidget(int r, {required bool pinned}) {
     final row = ctrl.rowAt(r);
     if (row == null) return const SizedBox.shrink();
@@ -1594,7 +1915,17 @@ class _SheetGridState extends State<SheetGrid> {
     final active = focus != null && focus.row == r && focus.col == c;
     final style = col.styler?.call(row, value);
     final cursors = ctrl.cursorsAt(row.id, col.key);
+    final copy = ctrl.copyRange;
+    final inCopy = copy?.contains(r, c) ?? false;
     return _SheetCell(
+      copyEdges: !inCopy
+          ? null
+          : (
+              top: r == copy!.top,
+              bottom: r == copy.bottom,
+              left: c == copy.left,
+              right: c == copy.right,
+            ),
       width: width,
       height: widget.rowHeight,
       text: SheetValues.display(col, value),
@@ -1689,6 +2020,30 @@ class _SheetGridState extends State<SheetGrid> {
                 ),
             ],
           ),
+          if (ctrl.groupOf != null) ...[
+            icon(
+              ctrl.grouping ? Icons.workspaces : Icons.workspaces_outline,
+              ctrl.grouping
+                  ? 'Grouped by package — click for a flat list'
+                  : 'Group rows by package',
+              () => ctrl.grouping = !ctrl.grouping,
+              color: ctrl.grouping ? _kSelect : null,
+            ),
+            if (ctrl.grouping) ...[
+              icon(
+                Icons.unfold_less,
+                'Collapse all packages',
+                () => ctrl.setAllGroupsCollapsed(true),
+              ),
+              icon(
+                Icons.unfold_more,
+                'Expand all packages',
+                ctrl.collapsedGroups.isEmpty
+                    ? null
+                    : () => ctrl.setAllGroupsCollapsed(false),
+              ),
+            ],
+          ],
           if (canBulk)
             TextButton.icon(
               onPressed: checked == 0 ? null : _openBulkEdit,
@@ -1974,6 +2329,7 @@ class _SheetGridState extends State<SheetGrid> {
               ),
             ),
           if (others.length > 6) Text(' +${others.length - 6}', style: muted),
+          ...widget.statusTrailing,
           if (presence != null)
             Padding(
               padding: const EdgeInsets.only(left: 8),
@@ -2019,7 +2375,11 @@ class _SheetCell extends StatelessWidget {
     required this.findCurrent,
     required this.remote,
     required this.borders,
+    this.copyEdges,
   });
+
+  /// Which sides of this cell are on the copied range's dashed outline.
+  final ({bool top, bool bottom, bool left, bool right})? copyEdges;
 
   final double width;
   final double height;
@@ -2123,6 +2483,16 @@ class _SheetCell extends StatelessWidget {
             ),
           ),
         ),
+      if (copyEdges != null &&
+          (copyEdges!.top ||
+              copyEdges!.bottom ||
+              copyEdges!.left ||
+              copyEdges!.right))
+        Positioned.fill(
+          child: IgnorePointer(
+            child: CustomPaint(painter: _CopyOutlinePainter(copyEdges!)),
+          ),
+        ),
       if (fillPreview)
         Positioned.fill(
           child: DecoratedBox(
@@ -2215,6 +2585,36 @@ class _SheetCell extends StatelessWidget {
   }
 }
 
+/// Excel's dashed "copied" outline, drawn on the outer sides of the range.
+class _CopyOutlinePainter extends CustomPainter {
+  _CopyOutlinePainter(this.edges);
+  final ({bool top, bool bottom, bool left, bool right}) edges;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = _kSelect
+      ..strokeWidth = 2;
+    void dashed(Offset a, Offset b) {
+      const dash = 5.0, gap = 3.0;
+      final length = (b - a).distance;
+      final dir = (b - a) / length;
+      for (var d = 0.0; d < length; d += dash + gap) {
+        canvas.drawLine(a + dir * d, a + dir * math.min(d + dash, length), paint);
+      }
+    }
+
+    final w = size.width, h = size.height;
+    if (edges.top) dashed(const Offset(0, 1), Offset(w, 1));
+    if (edges.bottom) dashed(Offset(0, h - 1), Offset(w, h - 1));
+    if (edges.left) dashed(const Offset(1, 0), Offset(1, h));
+    if (edges.right) dashed(Offset(w - 1, 0), Offset(w - 1, h));
+  }
+
+  @override
+  bool shouldRepaint(_CopyOutlinePainter old) => old.edges != edges;
+}
+
 class _Corner extends StatelessWidget {
   const _Corner({required this.color, required this.left});
   final Color color;
@@ -2253,17 +2653,20 @@ class _CornerPainter extends CustomPainter {
 }
 
 class _MenuRow extends StatelessWidget {
-  const _MenuRow(this.icon, this.label, this.shortcut);
+  const _MenuRow(this.icon, this.label, this.shortcut, {this.danger = false});
   final IconData icon;
   final String label;
   final String shortcut;
+  final bool danger;
 
   @override
   Widget build(BuildContext context) => Row(
     children: [
-      Icon(icon, size: 17),
+      Icon(icon, size: 17, color: danger ? _kError : null),
       const SizedBox(width: 10),
-      Expanded(child: Text(label)),
+      Expanded(
+        child: Text(label, style: danger ? const TextStyle(color: _kError) : null),
+      ),
       if (shortcut.isNotEmpty)
         Text(shortcut, style: const TextStyle(fontSize: 11, color: _kMuted)),
     ],
@@ -2399,6 +2802,16 @@ class _CellEditorState extends State<_CellEditor> {
     final key = e.logicalKey;
     final shift = HardwareKeyboard.instance.isShiftPressed;
     final list = _filtered;
+    // Ctrl+C with nothing highlighted copies the whole cell, not nothing.
+    final mod =
+        HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed;
+    if (mod && key == LogicalKeyboardKey.keyC && _text.selection.isCollapsed) {
+      SheetClipboard.write([
+        [_text.text],
+      ]).catchError((_) {});
+      return KeyEventResult.handled;
+    }
     if (key == LogicalKeyboardKey.enter ||
         key == LogicalKeyboardKey.numpadEnter) {
       _commit(_chosenText(), shift ? _Move.up : _Move.down);

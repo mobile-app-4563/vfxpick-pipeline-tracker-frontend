@@ -8,6 +8,7 @@ import '../../../shared/widgets/module_ui.dart';
 import '../../auth/controller/auth_controller.dart';
 import '../controller/home_controller.dart';
 import '../controller/home_pickout_item.dart';
+import '../../../core/utils/excel_date_utils.dart';
 
 /// Priority colours for pickouts (1 = critical … 4 = low), tuned for the dark
 /// page surface.
@@ -365,9 +366,7 @@ class _CombinedPickoutTile extends StatelessWidget {
 
   String _formatDate(DateTime? date) {
     if (date == null) return 'N/A';
-    final mm = date.month.toString().padLeft(2, '0');
-    final dd = date.day.toString().padLeft(2, '0');
-    return '$dd/$mm/${date.year}';
+    return displayDate(date);
   }
 
   @override

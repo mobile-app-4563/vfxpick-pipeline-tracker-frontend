@@ -76,7 +76,7 @@ class SheetValues {
         final d = parseDate(text);
         if (d == null) {
           return SheetParseResult.error(
-            '"$text" is not a date (use YYYY-MM-DD, DD/MM/YYYY or Aug-20)',
+            '"$text" is not a date (use 13-Dec-2026, 13/12/2026 or 2026-12-13)',
           );
         }
         value = isoDate(d);
@@ -205,14 +205,15 @@ class SheetValues {
         return n == null ? value.toString() : formatNumber(n, col.decimals);
       case SheetColumnType.date:
         final d = asDate(value);
-        return d == null ? value.toString() : isoDate(d);
+        return d == null ? value.toString() : displayDate(d);
       case SheetColumnType.select:
       case SheetColumnType.text:
         return value.toString();
     }
   }
 
-  /// Text the inline editor starts with (dates as ISO, numbers plain).
+  /// Text the inline editor starts with (dates as DD-MMM-YYYY like the cell
+  /// shows them, numbers plain).
   static String editText(SheetColumn col, Object? value) {
     if (isBlank(value)) return '';
     switch (col.type) {
@@ -222,7 +223,7 @@ class SheetValues {
         return n == null ? value.toString() : formatNumber(n, col.decimals);
       case SheetColumnType.date:
         final d = asDate(value);
-        return d == null ? value.toString() : isoDate(d);
+        return d == null ? value.toString() : displayDate(d);
       case SheetColumnType.select:
       case SheetColumnType.text:
         return value.toString();
