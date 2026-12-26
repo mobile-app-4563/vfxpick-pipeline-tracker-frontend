@@ -20,7 +20,11 @@ class ShotModel {
   final double clientBid;
   final DateTime? clientEta;
   final String? notes;
-  final String status; // client-facing status
+  final String status; // Client Status
+
+  /// The studio's own status; independent of the Client Status.
+  final String? internalStatus;
+  final DateTime? uploadedOn;
   final String? artistId;
   final String? artistName;
   final double artistBid;
@@ -69,6 +73,8 @@ class ShotModel {
     this.clientEta,
     this.notes,
     this.status = 'Awaiting Approval',
+    this.internalStatus,
+    this.uploadedOn,
     this.artistId,
     this.artistName,
     this.artistBid = 0,
@@ -157,6 +163,10 @@ class ShotModel {
       clientEta: _date(json['clientEta']),
       notes: json['notes'],
       status: json['status'] ?? 'Awaiting Approval',
+      internalStatus: json['internalStatus'],
+      // New column: always a real calendar date, so [_date]'s repair of old
+      // month-year imports must not touch it (it would move 1 Aug 2026).
+      uploadedOn: DateTime.tryParse((json['uploadedOn'] ?? '').toString()),
       artistId: json['artistId'],
       artistName: json['artistName'],
       artistBid: _double(json['artistBid']),

@@ -37,6 +37,7 @@ class ApiConstants {
       '/tasks/shots/$shotId/artist-status';
   static String tasksSupervisorStatus(String shotId) =>
       '/tasks/shots/$shotId/supervisor-status';
+  static const String activeShows = '/bidding/active-shows';
   static const String biddingPending = '/bidding/pending';
   static const String biddingGridPending = '/bidding/grid-pending';
   static String biddingShot(String shotId) => '/bidding/shot/$shotId';
@@ -81,6 +82,7 @@ class ApiConstants {
   static const String inventory = '/inventory';
   static String inventoryItem(int id) => '/inventory/$id';
   static const String production = '/production';
+  static const String productionCurrencies = '/production/currencies';
   static const String productionGrid = '/production/grid';
   static const String productionGridSync = '/production/grid/sync';
   static const String productionGridPackages = '/production/grid/packages';

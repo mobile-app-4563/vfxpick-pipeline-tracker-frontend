@@ -82,11 +82,13 @@ const List<String> _projectPositionalLabels = [
   'Comments',
   'Complexity',
   'Notes',
-  'Status',
+  'Client Status',
   'From Roto',
   'From Paint',
   'From MM',
   'From Comp',
+  'Internal Status',
+  'Uploaded on',
 ];
 
 /// Field aliases for header-less pastes: index N of a pasted row maps to this
@@ -119,6 +121,8 @@ const List<String> _projectPositionalTemplate = [
   'from_paint',
   'from_mm',
   'from_comp',
+  'internal_status',
+  'uploaded_on',
 ];
 
 class _ProjectsScreenState extends State<ProjectsScreen> {
@@ -141,6 +145,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
   String _savedMandaysFilter = '';
   String _approvedVersionFilter = '';
   String _commentsFilter = '';
+  String _uploadedOnFilter = '';
 
   // ── Chip-based filters (multi-select from unique values) ──
   Set<String> _coordinatorChips = {};
@@ -149,6 +154,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
   Set<String> _approvedByChips = {};
   Set<String> _complexityChips = {};
   Set<String> _statusChips = {};
+  Set<String> _internalStatusChips = {};
   Set<String> _priorityChips = {};
   Set<String> _fromRotoChips = {};
   Set<String> _fromPaintChips = {};
@@ -249,12 +255,14 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
       _savedMandaysFilter,
       _approvedVersionFilter,
       _commentsFilter,
+      _uploadedOnFilter,
       join(_coordinatorChips),
       join(_artistNameChips),
       join(_levelOfShotChips),
       join(_approvedByChips),
       join(_complexityChips),
       join(_statusChips),
+      join(_internalStatusChips),
       join(_priorityChips),
       join(_fromRotoChips),
       join(_fromPaintChips),
@@ -471,6 +479,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     'savedMandays': (() => _savedMandaysFilter, (v) => _savedMandaysFilter = v),
     'approvedVersion': (() => _approvedVersionFilter, (v) => _approvedVersionFilter = v),
     'comments': (() => _commentsFilter, (v) => _commentsFilter = v),
+    'uploadedOn': (() => _uploadedOnFilter, (v) => _uploadedOnFilter = v),
   };
 
   /// Filters-dialog chip fields: key -> (read, write).
@@ -482,6 +491,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     'approvedBy': (() => _approvedByChips, (v) => _approvedByChips = v),
     'complexity': (() => _complexityChips, (v) => _complexityChips = v),
     'status': (() => _statusChips, (v) => _statusChips = v),
+    'internalStatus': (() => _internalStatusChips, (v) => _internalStatusChips = v),
     'priority': (() => _priorityChips, (v) => _priorityChips = v),
     'fromRoto': (() => _fromRotoChips, (v) => _fromRotoChips = v),
     'fromPaint': (() => _fromPaintChips, (v) => _fromPaintChips = v),
@@ -570,10 +580,30 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     });
   }
 
+  /// Names of the filterable fields that have no column in the table.
+  static const Map<String, String> _hiddenFieldLabels = {
+    'allocationDate': 'Allocation Date',
+    'allocationEta': 'Allocation ETA',
+    'completeDate': 'Complete Date',
+    'clientEta': 'Client ETA',
+    'dueDate': 'Due Date',
+    'dailyWip': 'Daily WIP %',
+    'consumedMandays': 'Consumed Mandays',
+    'savedMandays': 'Saved Mandays',
+    'approvedVersion': 'Approved Version',
+    'approvedBy': 'Approved By',
+    'priority': 'Priority',
+    'fromRoto': 'From Roto',
+    'fromPaint': 'From Paint',
+    'fromMm': 'From MM',
+    'fromComp': 'From Comp',
+  };
+
   /// Filters-dialog filters and the scope as removable chips.
   List<ActiveFilter> _activeFilterChips(ProjectController controller) {
     const all = ProjectController.allOption;
-    String label(String key) => _sheet.column(key)?.label ?? key;
+    String label(String key) =>
+        _sheet.column(key)?.label ?? _hiddenFieldLabels[key] ?? key;
     void update(VoidCallback change) {
       setState(change);
       _scheduleSessionSave();
@@ -690,6 +720,8 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
       'fromMm': _text(s.fromMm),
       'fromComp': _text(s.fromComp),
       'status': _text(s.status),
+      'internalStatus': _text(s.internalStatus),
+      'uploadedOn': _iso(s.uploadedOn),
     },
   );
 
@@ -726,34 +758,27 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
 
   List<SheetColumn> _sheetColumns(ProjectController controller) {
     const artist = {AppConstants.roleArtist};
-    const producer = {AppConstants.roleProduction};
-    final overdue = SheetStatusStyles.overdue('status');
-    SheetColumn date(String key, String label, {bool late = false}) =>
-        SheetColumn(
-          key: key,
-          label: label,
-          type: SheetColumnType.date,
-          width: 118,
-          styler: late ? overdue : null,
-          bulkEditable: late,
-        );
+    SheetColumn date(String key, String label) => SheetColumn(
+      key: key,
+      label: label,
+      type: SheetColumnType.date,
+      width: 118,
+    );
     SheetColumn integer(String key, String label) => SheetColumn(
       key: key,
       label: label,
       type: SheetColumnType.integer,
       width: 96,
     );
-    SheetColumn decimal(String key, String label, {Set<String> hidden = const {}}) =>
-        SheetColumn(
-          key: key,
-          label: label,
-          type: SheetColumnType.decimal,
-          width: 120,
-          hiddenForRoles: hidden,
-        );
     final showNames = {for (final s in controller.shows) s.showName}.toList()..sort();
     final clientNames =
         {for (final c in controller.clients) c.clientName}.toList()..sort();
+    // S.No … Shot ID stay in view while scrolling sideways. Pinned columns come
+    // first, so they must be the leading ones; small screens pin S.No only.
+    final view = WidgetsBinding.instance.platformDispatcher.views.first;
+    final pinLeading = view.physicalSize.width / view.devicePixelRatio >= 1100;
+    // Fields that are not listed here (priority, allocation dates, approval,
+    // cross-department notes, …) are still stored, filterable and exported.
     return [
       const SheetColumn(
         key: 'sno',
@@ -763,29 +788,13 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
         editable: false,
         pinnedByDefault: true,
       ),
-      const SheetColumn(
-        key: 'shotId',
-        label: 'Shot ID',
-        width: 150,
-        required: true,
-        pinnedByDefault: true,
-      ),
-      const SheetColumn(
-        key: 'priority',
-        label: 'Priority',
-        type: SheetColumnType.select,
-        width: 110,
-        options: ['Priority 1', 'Priority 2', 'Priority 3'],
-        strictOptions: true,
-        bulkEditable: true,
-        styler: _priorityStyle,
-      ),
       SheetColumn(
         key: 'coordinator',
         label: 'Coordinator',
         type: SheetColumnType.select,
         width: 130,
         options: _coordinatorNames,
+        pinnedByDefault: pinLeading,
         bulkEditable: true,
       ),
       // Changing the client moves the shot to the same-named show under it.
@@ -796,6 +805,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
         width: 120,
         options: clientNames,
         strictOptions: clientNames.isNotEmpty,
+        pinnedByDefault: pinLeading,
         bulkEditable: true,
       ),
       SheetColumn(
@@ -805,7 +815,14 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
         width: 140,
         options: showNames,
         strictOptions: showNames.isNotEmpty,
-        pinnedByDefault: true,
+        pinnedByDefault: pinLeading,
+      ),
+      SheetColumn(
+        key: 'shotId',
+        label: 'Shot ID',
+        width: 150,
+        required: true,
+        pinnedByDefault: pinLeading,
       ),
       integer('startFrame', 'Start Frame'),
       integer('endFrame', 'End Frame'),
@@ -828,31 +845,14 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
         options: _distinct(controller, (s) => s.levelOfShot),
         bulkEditable: true,
       ),
-      date('allocationDate', 'Allocation Date'),
-      date('allocationEta', 'Allocation ETA', late: true),
       date('startingDate', 'Starting Date'),
-      date('completeDate', 'Complete Date'),
-      date('clientEta', 'Client ETA', late: true),
-      date('dueDate', 'Due Date', late: true),
-      decimal('dailyWip', 'Daily WIP %'),
       // Bidding man-days: hidden for Artists by default.
-      decimal('mandays', 'Mandays', hidden: artist),
-      decimal('consumedMandays', 'Consumed Mandays', hidden: artist),
-      decimal('savedMandays', 'Saved Mandays', hidden: artist),
-      // QC-internal approval columns: hidden for Producers by default.
       const SheetColumn(
-        key: 'approvedVersion',
-        label: 'Approved Version',
-        width: 130,
-        hiddenForRoles: producer,
-      ),
-      SheetColumn(
-        key: 'approvedBy',
-        label: 'Approved By',
-        type: SheetColumnType.select,
+        key: 'mandays',
+        label: 'Mandays',
+        type: SheetColumnType.decimal,
         width: 120,
-        options: _distinct(controller, (s) => s.approvedBy),
-        hiddenForRoles: producer,
+        hiddenForRoles: artist,
       ),
       const SheetColumn(key: 'comments', label: 'Comments', width: 200),
       const SheetColumn(
@@ -873,13 +873,9 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
         options: controller.departments,
         bulkEditable: true,
       ),
-      const SheetColumn(key: 'fromRoto', label: 'From Roto', width: 120),
-      const SheetColumn(key: 'fromPaint', label: 'From Paint', width: 120),
-      const SheetColumn(key: 'fromMm', label: 'From MM', width: 110),
-      const SheetColumn(key: 'fromComp', label: 'From Comp', width: 110),
       SheetColumn(
         key: 'status',
-        label: 'Status',
+        label: 'Client Status',
         type: SheetColumnType.select,
         width: 170,
         options: AppConstants.shotStatuses,
@@ -887,17 +883,21 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
         styler: SheetStatusStyles.statusPill,
         bulkEditable: true,
       ),
+      // The studio's own status: never changes the Client Status.
+      SheetColumn(
+        key: 'internalStatus',
+        label: 'Internal Status',
+        type: SheetColumnType.select,
+        width: 170,
+        options: {
+          ...AppConstants.shotStatuses,
+          ..._distinct(controller, (s) => s.internalStatus),
+        }.toList(),
+        styler: SheetStatusStyles.statusPill,
+        bulkEditable: true,
+      ),
+      date('uploadedOn', 'Uploaded on'),
     ];
-  }
-
-  static SheetCellStyle? _priorityStyle(SheetRow row, Object? value) {
-    final color = switch ((value ?? '').toString()) {
-      'Priority 1' => AppColors.priorityHigh,
-      'Priority 2' => AppColors.priorityMedium,
-      'Priority 3' => AppColors.priorityLow,
-      _ => null,
-    };
-    return color == null ? null : SheetCellStyle(background: color, pill: true);
   }
 
   /// The show id for a Show name, preferring a show of the row's client.
@@ -954,6 +954,8 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
       byRow.putIfAbsent(c.rowId, () => []).add(c);
     }
     final failures = <SheetCommitFailure>[];
+    // Shot id -> previous Client Status, for shots that leave the listing.
+    final left = <String, String>{};
     final entries = byRow.entries.toList();
     const parallel = 6;
     for (var i = 0; i < entries.length; i += parallel) {
@@ -983,11 +985,54 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
             failures.addAll(
               sent.map((c) => SheetCommitFailure(c.rowId, c.key, error)),
             );
+          } else {
+            for (final c in sent) {
+              if (c.key == 'status' &&
+                  !AppConstants.isProjectListingStatus(c.newValue?.toString())) {
+                left[c.rowId] = (c.oldValue ?? '').toString();
+              }
+            }
           }
         }),
       );
     }
+    if (left.isNotEmpty) _announceLeftListing(controller, left);
     return SheetCommitResult(failures);
+  }
+
+  /// The rows are gone from the grid, so its own undo can't reach them.
+  void _announceLeftListing(
+    ProjectController controller,
+    Map<String, String> previousStatus,
+  ) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          '${previousStatus.length} shot(s) saved and moved out of Projects, '
+          'which lists only WIP and Awaiting Approval.',
+        ),
+        action: SnackBarAction(
+          label: 'Undo',
+          onPressed: () async {
+            final errors = <String>[];
+            for (final e in previousStatus.entries) {
+              final error = await controller.updateShot(e.key, {
+                'status': e.value,
+              });
+              if (error != null) errors.add(error);
+            }
+            await controller.loadShots();
+            if (errors.isNotEmpty && messenger.mounted) {
+              messenger.showSnackBar(
+                SnackBar(content: Text('Undo failed: ${errors.first}')),
+              );
+            }
+          },
+        ),
+      ),
+    );
   }
 
   /// Creates the new rows added by paste/fill. Each needs a Shot ID, a Show
@@ -1185,7 +1230,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     final drafts = _sheet.drafts.length;
     final visible = _sheet.rowCount - drafts;
     var wip = 0;
-    var hold = 0;
+    var awaiting = 0;
     var overdue = 0;
     var unassigned = 0;
     final now = DateTime.now();
@@ -1193,7 +1238,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     for (final s in shots) {
       final status = s.status.trim().toLowerCase();
       if (status == 'wip' || status.contains('progress')) wip++;
-      if (status.contains('hold')) hold++;
+      if (status.contains('approval')) awaiting++;
       if ((s.artistName ?? '').trim().isEmpty) unassigned++;
       final due = s.clientEta ?? s.dueDate;
       if (due != null &&
@@ -1216,10 +1261,10 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
         icon: Icons.play_circle_outline,
       ),
       GridStat(
-        label: 'on hold',
-        value: '$hold',
-        color: SheetStatusStyles.red,
-        icon: Icons.pause_circle_outline,
+        label: 'awaiting approval',
+        value: '$awaiting',
+        color: GridPalette.warning,
+        icon: Icons.hourglass_empty,
       ),
       GridStat(
         label: 'overdue',
@@ -1457,8 +1502,10 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
         initialApprovedVersion: _approvedVersionFilter,
         initialApprovedByChips: _approvedByChips,
         initialComments: _commentsFilter,
+        initialUploadedOn: _uploadedOnFilter,
         initialComplexityChips: _complexityChips,
         initialStatusChips: _statusChips,
+        initialInternalStatusChips: _internalStatusChips,
         initialPriorityChips: _priorityChips,
         initialFromRotoChips: _fromRotoChips,
         initialFromPaintChips: _fromPaintChips,
@@ -1501,8 +1548,10 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
       _approvedVersionFilter = result.approvedVersion;
       _approvedByChips = result.approvedByChips;
       _commentsFilter = result.comments;
+      _uploadedOnFilter = result.uploadedOn;
       _complexityChips = result.complexityChips;
       _statusChips = result.statusChips;
+      _internalStatusChips = result.internalStatusChips;
       _priorityChips = result.priorityChips;
       _fromRotoChips = result.fromRotoChips;
       _fromPaintChips = result.fromPaintChips;
@@ -1524,8 +1573,9 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
         title: 'No shots here yet',
         message: controller.error != null
             ? 'Couldn’t load shots: ${controller.error}'
-            : 'Pick another department, client or show in Filters, or '
-                  'create / import shots.',
+            : 'Projects lists shots with Client Status WIP or Awaiting '
+                  'Approval. Pick another department, client or show in '
+                  'Filters, or create / import shots.',
         action: OutlinedButton.icon(
           onPressed: () => _showFilterDialog(context, controller),
           icon: const Icon(Icons.filter_alt_outlined, size: 18),
@@ -1577,6 +1627,8 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
             'fromMm': shot.fromMm ?? '-',
             'fromComp': shot.fromComp ?? '-',
             'status': shot.status,
+            'internalStatus': shot.internalStatus ?? '-',
+            'uploadedOn': _fmtDate(shot.uploadedOn),
             'priority': (shot.priority == null || shot.priority!.isEmpty)
                 ? 'None'
                 : shot.priority!,
@@ -1644,6 +1696,8 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                 contains('comments', _commentsFilter) &&
                 chipMatch('complexity', _complexityChips) &&
                 chipMatch('status', _statusChips) &&
+                chipMatch('internalStatus', _internalStatusChips) &&
+                contains('uploadedOn', _uploadedOnFilter) &&
                 chipMatch('priority', _priorityChips) &&
                 chipMatch('fromRoto', _fromRotoChips) &&
                 chipMatch('fromPaint', _fromPaintChips) &&
@@ -1669,7 +1723,8 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
             controller: _sheet,
             gridId: _gridId,
             presence: _presence,
-            layoutStorageKey: 'projects.$_userId',
+            // v2: layouts saved for the old columns would undo the new order.
+            layoutStorageKey: 'projects.v2.$_userId',
             userRole: _userRole,
             showCellBorders: _showCellBorders,
             rowHeight: 34,
@@ -2008,7 +2063,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
       return;
     }
 
-    const totalCols = 28;
+    const totalCols = 31;
     const lastCol = totalCols - 1;
 
     setState(() => _isExporting = true);
@@ -2070,6 +2125,9 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
         12,
         10,
         10,
+        14,
+        12,
+        16,
         14,
       ]);
 
@@ -2165,8 +2223,10 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
         TextCellValue('From Paint'),
         TextCellValue('From MM'),
         TextCellValue('From Comp'),
-        TextCellValue('Status'),
+        TextCellValue('Client Status'),
         TextCellValue('Priority'),
+        TextCellValue('Internal Status'),
+        TextCellValue('Uploaded on'),
       ]);
       ExcelExportUtils.styleRow(
         sheet,
@@ -2218,6 +2278,8 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                 ? 'None'
                 : shot.priority!,
           ),
+          TextCellValue(shot.internalStatus ?? '-'),
+          TextCellValue(formatDateLikeExcelD(shot.uploadedOn)),
         ]);
         ExcelExportUtils.styleRow(
           sheet,
@@ -2774,6 +2836,20 @@ Map<String, dynamic> _toApiImportRowT(
   List<Map<String, String>>? clientsList,
   String targetShowId = '',
 }) {
+  // These headers are matched exactly and taken out first: the lookups below
+  // match parts of a header, so "Client Status" would pass for "Client" and
+  // "Internal Status" for "Status".
+  row = Map<String, dynamic>.of(row);
+  final clientStatus = row.remove('client_status');
+  if ((clientStatus ?? '').toString().trim().isNotEmpty) {
+    row['status'] = clientStatus;
+  }
+  final hasInternalStatus = row.containsKey('internal_status');
+  final internalStatus = (row.remove('internal_status') ?? '')
+      .toString()
+      .trim();
+  final hasUploadedOn = row.containsKey('uploaded_on');
+  final uploadedOn = excelDateToIso(row.remove('uploaded_on'));
   // Client + Show come from the file — the user is never asked.  Rules:
   //  * If the file HAS a Client column but the row's value is empty → skip
   //    the row (empty showId signals the caller).
@@ -3079,8 +3155,17 @@ Map<String, dynamic> _toApiImportRowT(
                 ], fallbackColumnIndex: 26) ??
                 '')
             .toString(),
+    // Only sent when the file has the column, so importing an older file
+    // never clears them.
+    if (hasInternalStatus)
+      'internalStatus': internalStatus == '-' ? '' : internalStatus,
+    if (hasUploadedOn) 'uploadedOn': uploadedOn,
   };
 }
+
+@visibleForTesting
+Map<String, dynamic> projectImportRowForTest(Map<String, dynamic> row) =>
+    _toApiImportRowT(row, 'show-1', 'ROTO', AppConstants.shotStatuses);
 
 /// Extracts the serializable shows list (id + name + client) that the caller
 /// passed into the isolate args, as a plain list of string maps.
@@ -3638,10 +3723,12 @@ class _ShotDialogState extends State<_ShotDialog> {
   late final TextEditingController _allocationEta;
   late final TextEditingController _startingDate;
   late final TextEditingController _completeDate;
+  late final TextEditingController _uploadedOn;
   // Dropdown fields
   late final List<String> _accessibleDepartments;
   late Set<String> _departments = {};
   late String _status;
+  late String _internalStatus;
   late String _levelOfShot;
   late String _complexity;
   String? _error;
@@ -3707,6 +3794,7 @@ class _ShotDialogState extends State<_ShotDialog> {
     );
     _startingDate = TextEditingController(text: _fmtDateInput(s?.startingDate));
     _completeDate = TextEditingController(text: _fmtDateInput(s?.completeDate));
+    _uploadedOn = TextEditingController(text: _fmtDateInput(s?.uploadedOn));
 
     final user = context.read<AuthController>().currentUser;
     final roleDepartments = AppConstants.accessiblePipelineDepartments(
@@ -3741,6 +3829,7 @@ class _ShotDialogState extends State<_ShotDialog> {
       _departments = {_accessibleDepartments.first};
     }
     _status = s?.status ?? AppConstants.shotStatuses[2];
+    _internalStatus = s?.internalStatus ?? '';
     _levelOfShot = s?.levelOfShot ?? _levelOptions.first;
     _complexity = s?.complexity ?? _complexityOptions.first;
   }
@@ -3773,6 +3862,7 @@ class _ShotDialogState extends State<_ShotDialog> {
     _allocationEta.dispose();
     _startingDate.dispose();
     _completeDate.dispose();
+    _uploadedOn.dispose();
     super.dispose();
   }
 
@@ -3862,13 +3952,44 @@ class _ShotDialogState extends State<_ShotDialog> {
                     SizedBox(
                       width: halfWidth,
                       child: CustomDropdown<String>(
-                        labelText: 'Status',
+                        labelText: 'Client Status',
                         value: _status,
                         items: AppConstants.shotStatuses,
                         itemToString: (s) => s,
                         onChanged: (v) {
                           if (v != null) setState(() => _status = v);
                         },
+                      ),
+                    ),
+                  ],
+                ),
+                // Internal Status + Uploaded on
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 10,
+                  children: [
+                    SizedBox(
+                      width: halfWidth,
+                      child: CustomDropdown<String>(
+                        labelText: 'Internal Status',
+                        value: _internalStatus,
+                        items: {
+                          '',
+                          ...AppConstants.shotStatuses,
+                          _internalStatus,
+                        }.toList(),
+                        itemToString: (s) => s.isEmpty ? 'Not set' : s,
+                        onChanged: (v) =>
+                            setState(() => _internalStatus = v ?? ''),
+                      ),
+                    ),
+                    SizedBox(
+                      width: halfWidth,
+                      child: CustomTextField(
+                        controller: _uploadedOn,
+                        labelText: 'Uploaded on',
+                        isDateField: true,
+                        onDateTap: (ctx) => _pickDate(ctx, _uploadedOn),
                       ),
                     ),
                   ],
@@ -4214,6 +4335,10 @@ class _ShotDialogState extends State<_ShotDialog> {
       'savedMandays': double.tryParse(_savedMandays.text) ?? 0,
       'dailyWip': double.tryParse(_dailyWip.text) ?? 0,
       'status': _status,
+      'internalStatus': _internalStatus,
+      'uploadedOn': _uploadedOn.text.trim().isEmpty
+          ? null
+          : _uploadedOn.text.trim(),
       'levelOfShot': _levelOfShot,
       'complexity': _complexity,
       'approvedVersion': _approvedVersion.text.trim().isEmpty
@@ -4312,6 +4437,7 @@ class _ProjectFilterResult {
   final String savedMandays;
   final String approvedVersion;
   final String comments;
+  final String uploadedOn;
   // Chip-based (multi-select)
   final Set<String> coordinatorChips;
   final Set<String> artistNameChips;
@@ -4319,6 +4445,7 @@ class _ProjectFilterResult {
   final Set<String> approvedByChips;
   final Set<String> complexityChips;
   final Set<String> statusChips;
+  final Set<String> internalStatusChips;
   final Set<String> priorityChips;
   final Set<String> fromRotoChips;
   final Set<String> fromPaintChips;
@@ -4345,12 +4472,14 @@ class _ProjectFilterResult {
     required this.savedMandays,
     required this.approvedVersion,
     required this.comments,
+    required this.uploadedOn,
     required this.coordinatorChips,
     required this.artistNameChips,
     required this.levelOfShotChips,
     required this.approvedByChips,
     required this.complexityChips,
     required this.statusChips,
+    required this.internalStatusChips,
     required this.priorityChips,
     required this.fromRotoChips,
     required this.fromPaintChips,
@@ -4383,6 +4512,7 @@ class _ProjectFilterDialog extends StatefulWidget {
   final String initialSavedMandays;
   final String initialApprovedVersion;
   final String initialComments;
+  final String initialUploadedOn;
   // Chip fields
   final Set<String> initialCoordinatorChips;
   final Set<String> initialArtistNameChips;
@@ -4390,6 +4520,7 @@ class _ProjectFilterDialog extends StatefulWidget {
   final Set<String> initialApprovedByChips;
   final Set<String> initialComplexityChips;
   final Set<String> initialStatusChips;
+  final Set<String> initialInternalStatusChips;
   final Set<String> initialPriorityChips;
   final Set<String> initialFromRotoChips;
   final Set<String> initialFromPaintChips;
@@ -4414,12 +4545,14 @@ class _ProjectFilterDialog extends StatefulWidget {
     required this.initialSavedMandays,
     required this.initialApprovedVersion,
     required this.initialComments,
+    required this.initialUploadedOn,
     required this.initialCoordinatorChips,
     required this.initialArtistNameChips,
     required this.initialLevelOfShotChips,
     required this.initialApprovedByChips,
     required this.initialComplexityChips,
     required this.initialStatusChips,
+    required this.initialInternalStatusChips,
     required this.initialPriorityChips,
     required this.initialFromRotoChips,
     required this.initialFromPaintChips,
@@ -4446,6 +4579,7 @@ class _ProjectFilterDialogState extends State<_ProjectFilterDialog> {
   late Set<String> _approvedByChips;
   late Set<String> _complexityChips;
   late Set<String> _statusChips;
+  late Set<String> _internalStatusChips;
   late Set<String> _priorityChips;
   late Set<String> _fromRotoChips;
   late Set<String> _fromPaintChips;
@@ -4454,6 +4588,7 @@ class _ProjectFilterDialogState extends State<_ProjectFilterDialog> {
 
   // ── Unique values extracted from loaded shots ──
   List<String> _uniqueStatuses = [];
+  List<String> _uniqueInternalStatuses = [];
   List<String> _uniqueCoordinators = [];
   List<String> _uniqueArtists = [];
   List<String> _uniqueLevels = [];
@@ -4469,7 +4604,7 @@ class _ProjectFilterDialogState extends State<_ProjectFilterDialog> {
   bool _isLoadingValues = true;
 
   /// When non-null a sub-page is shown inside the dialog instead of the main
-  /// ListTile list.  Values: 'status', 'personnel', 'classification',
+  /// ListTile list.  Values: 'status', 'internalStatus', 'personnel', 'classification',
   /// 'crossDept', 'search'.
   ///
   /// Keep this list in sync with the tiles built in [_buildMainList] and the
@@ -4507,6 +4642,7 @@ class _ProjectFilterDialogState extends State<_ProjectFilterDialog> {
         text: widget.initialApprovedVersion,
       ),
       'comments': TextEditingController(text: widget.initialComments),
+      'uploadedOn': TextEditingController(text: widget.initialUploadedOn),
     };
 
     _coordinatorChips = Set<String>.from(widget.initialCoordinatorChips);
@@ -4515,6 +4651,7 @@ class _ProjectFilterDialogState extends State<_ProjectFilterDialog> {
     _approvedByChips = Set<String>.from(widget.initialApprovedByChips);
     _complexityChips = Set<String>.from(widget.initialComplexityChips);
     _statusChips = Set<String>.from(widget.initialStatusChips);
+    _internalStatusChips = Set<String>.from(widget.initialInternalStatusChips);
     _priorityChips = Set<String>.from(widget.initialPriorityChips);
     _fromRotoChips = Set<String>.from(widget.initialFromRotoChips);
     _fromPaintChips = Set<String>.from(widget.initialFromPaintChips);
@@ -4535,8 +4672,12 @@ class _ProjectFilterDialogState extends State<_ProjectFilterDialog> {
         .toSet();
 
     _uniqueStatuses = _dedupeSorted([
-      ...AppConstants.shotStatuses,
+      ...AppConstants.shotStatuses.where(AppConstants.isProjectListingStatus),
       ...uq((s) => s.status),
+    ]);
+    _uniqueInternalStatuses = _dedupeSorted([
+      ...AppConstants.shotStatuses,
+      ...uq((s) => s.internalStatus),
     ]);
     _uniqueCoordinators = _sorted(uq((s) => s.coordinator));
     _uniqueArtists = _sorted(uq((s) => s.artistName));
@@ -4586,6 +4727,7 @@ class _ProjectFilterDialogState extends State<_ProjectFilterDialog> {
       _approvedByChips.clear();
       _complexityChips.clear();
       _statusChips.clear();
+      _internalStatusChips.clear();
       _priorityChips.clear();
       _fromRotoChips.clear();
       _fromPaintChips.clear();
@@ -4632,12 +4774,14 @@ class _ProjectFilterDialogState extends State<_ProjectFilterDialog> {
         savedMandays: _controllers['savedMandays']!.text,
         approvedVersion: _controllers['approvedVersion']!.text,
         comments: _controllers['comments']!.text,
+        uploadedOn: _controllers['uploadedOn']!.text,
         coordinatorChips: _coordinatorChips,
         artistNameChips: _artistNameChips,
         levelOfShotChips: _levelOfShotChips,
         approvedByChips: _approvedByChips,
         complexityChips: _complexityChips,
         statusChips: _statusChips,
+        internalStatusChips: _internalStatusChips,
         priorityChips: _priorityChips,
         fromRotoChips: _fromRotoChips,
         fromPaintChips: _fromPaintChips,
@@ -4677,7 +4821,9 @@ class _ProjectFilterDialogState extends State<_ProjectFilterDialog> {
   String get _subPageTitle {
     switch (_subPageKey) {
       case 'status':
-        return 'Status';
+        return 'Client Status';
+      case 'internalStatus':
+        return 'Internal Status';
       case 'personnel':
         return 'Personnel';
       case 'classification':
@@ -4694,7 +4840,9 @@ class _ProjectFilterDialogState extends State<_ProjectFilterDialog> {
   String get _subPageSubtitle {
     switch (_subPageKey) {
       case 'status':
-        return 'Filter by pipeline status';
+        return 'Filter by client status';
+      case 'internalStatus':
+        return 'Filter by internal status';
       case 'personnel':
         return 'Filter by coordinator, artist & approver';
       case 'classification':
@@ -4826,14 +4974,22 @@ class _ProjectFilterDialogState extends State<_ProjectFilterDialog> {
         ),
         const Divider(height: 24),
 
-        // ── Status ──
+        // ── Client Status / Internal Status ──
         _filterListTile(
-          'Status',
+          'Client Status',
           subtitle: _statusChips.isEmpty
               ? null
               : '${_statusChips.length} selected',
           activeCount: _statusChips.length,
           onTap: () => setState(() => _subPageKey = 'status'),
+        ),
+        _filterListTile(
+          'Internal Status',
+          subtitle: _internalStatusChips.isEmpty
+              ? null
+              : '${_internalStatusChips.length} selected',
+          activeCount: _internalStatusChips.length,
+          onTap: () => setState(() => _subPageKey = 'internalStatus'),
         ),
 
         // ── Personnel ──
@@ -4891,10 +5047,19 @@ class _ProjectFilterDialogState extends State<_ProjectFilterDialog> {
       case 'status':
         return _buildChipSubPageBody([
           _ChipFieldGroup(
-            label: 'Status',
+            label: 'Client Status',
             allItems: _uniqueStatuses,
             selected: _statusChips,
             onChanged: (v) => setState(() => _statusChips = v),
+          ),
+        ]);
+      case 'internalStatus':
+        return _buildChipSubPageBody([
+          _ChipFieldGroup(
+            label: 'Internal Status',
+            allItems: _uniqueInternalStatuses,
+            selected: _internalStatusChips,
+            onChanged: (v) => setState(() => _internalStatusChips = v),
           ),
         ]);
       case 'personnel':
@@ -4996,6 +5161,7 @@ class _ProjectFilterDialogState extends State<_ProjectFilterDialog> {
     ('savedMandays', 'Saved Mandays'),
     ('approvedVersion', 'Approved Version'),
     ('comments', 'Comments'),
+    ('uploadedOn', 'Uploaded on'),
   ];
 
   Widget _buildSearchBody() {

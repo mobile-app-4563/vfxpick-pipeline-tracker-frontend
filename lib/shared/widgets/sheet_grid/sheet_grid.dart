@@ -2884,6 +2884,9 @@ class _CellEditorState extends State<_CellEditor> {
     final field = TextField(
       controller: _text,
       focusNode: _focus,
+      // Web and desktop select all text on focus, so the second keystroke
+      // would replace the first (typing 450 saved 50). Null = platform default.
+      selectAllOnFocus: widget.byTyping ? false : null,
       groupId: _tapGroup,
       onTapOutside: (_) {},
       onChanged: (_) {

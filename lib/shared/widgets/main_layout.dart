@@ -82,6 +82,7 @@ class _MainLayoutState extends State<MainLayout> {
 
   String _getPageTitle(String path) {
     if (path.contains('/home')) return 'Home';
+    if (path.contains('/active-shows')) return 'Active Shows';
     if (path.contains('/projects')) return 'Projects';
     if (path.contains('/production-management')) return 'Production Management';
     if (path.contains('/assets')) return 'Assets';

@@ -100,6 +100,7 @@ class AppConstants {
       payload['supervisorStatuses'],
     );
     final artistStatuses = _normalizeStringList(payload['artistStatuses']);
+    final currencies = _normalizeStringList(payload['currencies']);
 
     if (roles.isNotEmpty) _userRoles = roles;
     if (departments.isNotEmpty) _departments = departments;
@@ -121,6 +122,7 @@ class AppConstants {
     if (artistStatuses.isNotEmpty) {
       _artistStatuses = artistStatuses;
     }
+    if (currencies.isNotEmpty) _currencies = currencies;
   }
 
   static List<String> accessiblePipelineDepartments({
@@ -153,6 +155,27 @@ class AppConstants {
   static List<String> _shotStatuses = List<String>.from(_defaultShotStatuses);
   static List<String> get shotStatuses =>
       List<String>.unmodifiable(_shotStatuses);
+
+  /// Client Status values the Projects listing shows (lower case; the
+  /// backend's `?scope=active` uses the same list). "Awaiting Approval" is how
+  /// the app stores "Waiting for approval".
+  static const Set<String> _projectListingStatuses = {
+    'wip',
+    'awaiting approval',
+    'waiting for approval',
+  };
+
+  static bool isProjectListingStatus(String? status) =>
+      _projectListingStatuses.contains((status ?? '').trim().toLowerCase());
+
+  // ──── Currencies ─────────────────────────────────────────────────────────────
+  // The list lives in the database (users add to it); empty until loaded.
+  static List<String> _currencies = const [];
+  static List<String> get currencies => List<String>.unmodifiable(_currencies);
+  static void setCurrencies(dynamic raw) {
+    final values = _normalizeStringList(raw);
+    if (values.isNotEmpty) _currencies = values;
+  }
 
   // ──── Supervisor review statuses ─────────────────────────────────────────────
   static const List<String> _defaultSupervisorStatuses = [

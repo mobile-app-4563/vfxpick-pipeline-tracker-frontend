@@ -22,11 +22,14 @@ class ProjectService {
         'showName': showName,
       });
 
+  /// [scope] `'active'` returns only shots whose Client Status is WIP or
+  /// awaiting approval (the Projects listing). Other modules leave it out.
   Future<Map<String, dynamic>> getShots({
     String? department,
     String? clientId,
     String? showId,
     String? status,
+    String? scope,
     int? limit,
     int? offset,
   }) {
@@ -35,6 +38,7 @@ class ProjectService {
     if (clientId != null) params['clientId'] = clientId;
     if (showId != null) params['showId'] = showId;
     if (status != null) params['status'] = status;
+    if (scope != null) params['scope'] = scope;
     if (limit != null) params['limit'] = limit.toString();
     if (offset != null) params['offset'] = offset.toString();
     return _api.get(ApiConstants.projectShots, queryParams: params);

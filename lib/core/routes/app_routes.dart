@@ -7,7 +7,7 @@ import '../../modules/audit_logs/view/audit_logs_screen.dart';
 import '../../modules/auth/controller/auth_controller.dart';
 import '../../modules/auth/view/login_screen.dart';
 import '../../modules/assets/view/assets_screen.dart';
-import '../../modules/bidding/view/bidding_screen.dart';
+import '../../modules/bidding/view/active_shows_screen.dart';
 import '../../modules/feedback/view/feedback_screen.dart';
 import '../../modules/home/view/home_screen.dart';
 import '../../modules/notifications/view/notifications_screen.dart';
@@ -67,8 +67,13 @@ class AppRoutes {
             ),
 
             GoRoute(
+              path: '/active-shows',
+              builder: (context, state) => const ActiveShowsScreen(),
+            ),
+            // Former URL of Active Shows: old links and bookmarks still work.
+            GoRoute(
               path: '/bidding',
-              builder: (context, state) => const BiddingScreen(),
+              redirect: (context, state) => '/active-shows',
             ),
             // The two spreadsheet grids are built and kept alive by
             // MainLayout (see [MainLayout.keptAliveRoutes]) so unsaved edits,

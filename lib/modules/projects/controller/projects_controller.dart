@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../../core/constants/app_constants.dart';
 import '../../../core/models/domain_models.dart';
 import '../../../core/models/shot_model.dart';
 import '../../../core/services/api_controller.dart';
@@ -126,10 +127,13 @@ class ProjectController extends ChangeNotifier {
         department: selectedDepartment == allOption ? null : selectedDepartment,
         clientId: selectedClientId == allOption ? null : selectedClientId,
         showId: selectedShowId == allOption ? null : selectedShowId,
+        scope: 'active',
       );
       _shots = ((resp['shots'] as List<dynamic>?) ?? const [])
           .map((e) => ShotModel.fromJson(e as Map<String, dynamic>))
           .toList();
+      // The new list may have the same length as the old one.
+      _shotsRevision++;
     } catch (e) {
       _error = e.toString();
     } finally {
@@ -253,13 +257,19 @@ class ProjectController extends ChangeNotifier {
 
   /// Swaps the updated shot into [_shots] from the API `{shot: {...}}`
   /// response WITHOUT a full reload — keeps the grid stable (no spinner,
-  /// no scroll/page reset, dropdowns update in place).
+  /// no scroll/page reset, dropdowns update in place). A shot whose Client
+  /// Status no longer belongs in the Projects listing leaves it.
   void _replaceShotLocally(String shotId, Map<String, dynamic> resp) {
     final shotJson = resp['shot'];
     if (shotJson is Map<String, dynamic>) {
       final index = _shots.indexWhere((s) => s.shotId == shotId);
       if (index >= 0) {
-        _shots[index] = ShotModel.fromJson(shotJson);
+        final shot = ShotModel.fromJson(shotJson);
+        if (AppConstants.isProjectListingStatus(shot.status)) {
+          _shots[index] = shot;
+        } else {
+          _shots.removeAt(index);
+        }
         _shotsRevision++;
         notifyListeners();
       }

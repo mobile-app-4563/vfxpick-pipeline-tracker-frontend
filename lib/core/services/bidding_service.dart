@@ -5,6 +5,23 @@ import '../constants/api_constants.dart';
 class BiddingService {
   final ApiController _api = ApiController.instance;
 
+  /// Shows whose Client Status is WIP, one row per Client + Show + Pkg.
+  ///
+  /// `summary` (activeClients, activeShows, activeShots) covers every row that
+  /// passes the filters.
+  Future<Map<String, dynamic>> getActiveShows({
+    String search = '',
+    String? client,
+    String? task,
+  }) => _api.get(
+    ApiConstants.activeShows,
+    queryParams: {
+      if (search.trim().isNotEmpty) 'search': search.trim(),
+      'client': ?client,
+      'task': ?task,
+    },
+  );
+
   /// Fetch all pending bids (supervisor_bid=0 or client_bid=0)
   /// Optional query params:
   /// - department: Filter by department

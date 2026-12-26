@@ -26,6 +26,21 @@ class AccessProvider extends ChangeNotifier {
     '/audit-logs',
   ];
 
+  /// Menus whose page URL differs from the stored permission key. Active Shows
+  /// was the Bidding module: saved permissions still use `/bidding`.
+  static const Map<String, String> _menuPaths = {'/bidding': '/active-shows'};
+
+  /// The page URL a menu [route] opens.
+  static String pathForMenu(String route) => _menuPaths[route] ?? route;
+
+  /// The permission key that guards the page at [path].
+  static String menuForPath(String path) {
+    for (final e in _menuPaths.entries) {
+      if (e.value == path) return e.key;
+    }
+    return path;
+  }
+
   static const Set<String> protectedRoutes = {
     '/home',
     '/bidding',
@@ -278,7 +293,7 @@ class AccessProvider extends ChangeNotifier {
       case '/home':
         return 'Home';
       case '/bidding':
-        return 'Bidding';
+        return 'Active Shows';
       case '/projects':
         return 'Projects';
       case '/production-management':
@@ -320,11 +335,12 @@ class AccessProvider extends ChangeNotifier {
   }
 
   bool canAccessPath(String role, String path, {String? department}) {
-    if (!protectedRoutes.contains(path)) {
+    final route = menuForPath(path);
+    if (!protectedRoutes.contains(route)) {
       return true;
     }
     final allowed = _effectiveAllowedRoutes(role, department: department);
-    return allowed.contains(path);
+    return allowed.contains(route);
   }
 
   bool hasMenuAccess(String role, String route) {

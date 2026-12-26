@@ -47,7 +47,7 @@ class _CustomSidebarState extends State<CustomSidebar> {
       case '/home':
         return Icons.home_outlined;
       case '/bidding':
-        return Icons.sync_alt_outlined;
+        return Icons.live_tv_outlined;
       case '/projects':
         return Icons.movie_outlined;
       case '/production-management':
@@ -182,7 +182,8 @@ class _CustomSidebarState extends State<CustomSidebar> {
                       itemCount: items.length,
                       itemBuilder: (context, index) {
                         final item = items[index];
-                        final isActive = currentRoute == item.route;
+                        final path = AccessProvider.pathForMenu(item.route);
+                        final isActive = currentRoute == path;
                         return Padding(
                           padding: SizeConfig.paddingSymmetric(
                             context,
@@ -192,7 +193,7 @@ class _CustomSidebarState extends State<CustomSidebar> {
                           child: InkWell(
                             onTap: () {
                               widget.scaffoldKey.currentState?.closeDrawer();
-                              context.go(item.route);
+                              context.go(path);
                             },
                             borderRadius: BorderRadius.circular(
                               SizeConfig.scaleWidth(context, 8),

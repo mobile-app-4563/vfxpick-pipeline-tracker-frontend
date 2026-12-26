@@ -18,10 +18,12 @@ import '../../../core/services/grid_session_store.dart';
 import '../../../core/services/presence_service.dart';
 import '../../../core/services/production_service.dart';
 import '../../../core/services/team_service.dart';
+import '../../../core/utils/cost_range.dart';
 import '../../../core/utils/excel_date_utils.dart';
 import '../../../core/utils/excel_export_utils.dart';
 import '../../../core/utils/grid_filter_utils.dart';
 import '../../../core/utils/size_config.dart';
+import '../../../shared/widgets/currency_dropdown.dart';
 import '../../../shared/widgets/custom_dropdown.dart';
 import '../../../shared/widgets/custom_text_field.dart';
 import '../../../shared/widgets/glass_container.dart';
@@ -31,7 +33,7 @@ import '../../auth/controller/auth_controller.dart';
 import '../utils/grid_department_mapper.dart';
 
 /// Status values accepted by the backend `shots.status` ENUM (also used for
-/// the grid's Status column, the create dialog and import normalization).
+/// the grid's Client Status column, the create dialog and import normalization).
 const List<String> _gridStatusOptions = [
   'Hold',
   'Approved',
@@ -48,7 +50,7 @@ const List<String> _gridStatusOptions = [
   'Rough Cost Shared',
 ];
 
-/// Fixed filter options for the grid's Status column (blank rows are matched
+/// Fixed filter options for the grid's Client Status column (blank rows are matched
 /// by the 'Blank' chip). 'Approved'/'Approved Internal' are kept alongside the
 /// production statuses so legacy rows stay filterable.
 const List<String> _statusFilterOptions = [
@@ -85,13 +87,15 @@ const List<String> _gridPositionalLabels = [
   'Frames',
   'Tasks',
   'Review Notes',
-  'Status',
+  'Client Status',
   'Delivered on',
   'Work station',
   'Shot man-days',
   'Approved Client MD',
   'FL ETA',
   'FL Man-days',
+  'Client Approved Cost',
+  'Currency',
 ];
 
 /// Filter options for the grid's Tasks column — built dynamically from
@@ -138,7 +142,7 @@ const String _allDepartmentOption = 'All';
 /// Grid id shared with the backend (presence socket + change history).
 const String _gridId = 'production';
 
-/// The 20 template columns, in on-screen order.
+/// The template columns, in on-screen order.
 const List<String> _gridKeys = [
   'sNo',
   'coordinator',
@@ -160,6 +164,8 @@ const List<String> _gridKeys = [
   'approvedClientMd',
   'flEta',
   'flMandays',
+  'clientApprovedCost',
+  'currency',
 ];
 
 const Set<String> _dateColumnKeys = {
@@ -180,7 +186,7 @@ const Set<String> _integerColumnKeys = {'sNo', 'frames'};
 
 /// Production Management screen.
 ///
-/// Shows the full 20-column grid matching the "excel Jan - dec format"
+/// Shows the full grid matching the "excel Jan - dec format"
 /// template. Coordinator cells open on a single click and save immediately;
 /// other edits are staged for Sync. Export Excel downloads the template format
 /// (title + meta + header + data rows).
@@ -314,6 +320,12 @@ class _ProductionManagementScreenState
   Set<String> _coordinatorChips = {};
   Set<String> _workStationChips = {};
   Set<String> _monthChips = {};
+  Set<String> _currencyChips = {};
+
+  // Client Approved Cost range (inclusive), always within one currency.
+  String _costMin = '';
+  String _costMax = '';
+  String? _costCurrency;
 
   // Single-select department filter (mirrors the Projects filter dialog's
   // "Data Source" section). The grid stores the department in its `tasks`
@@ -352,6 +364,7 @@ class _ProductionManagementScreenState
       }
     });
     _loadCoordinatorNames();
+    _loadCurrencies();
     // Delete options (row delete + bulk delete) follow the per-department
     // delete switch — every user whose department has it enabled gets them.
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -393,6 +406,28 @@ class _ProductionManagementScreenState
       };
       access.addListener(_importEnabledListener!);
     });
+  }
+
+  /// Refreshes the Currency column's dropdown from the database.
+  Future<void> _loadCurrencies() async {
+    final response = await _productionService.getCurrencies();
+    if (!mounted) return;
+    if (response['success'] != true) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Couldn’t load currencies: ${response['error']}')),
+      );
+      return;
+    }
+    _sheet.setColumns(_sheetColumns());
+  }
+
+  Future<void> _addCurrency() async {
+    final added = await showAddCurrencyDialog(context);
+    if (added == null || !mounted) return;
+    _sheet.setColumns(_sheetColumns());
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('$added is available in the Currency column.')),
+    );
   }
 
   Future<void> _loadCoordinatorNames() async {
@@ -582,12 +617,14 @@ class _ProductionManagementScreenState
       'coordinator': _coordinatorChips.toList(),
       'workStation': _workStationChips.toList(),
       'month': _monthChips.toList(),
+      'currency': _currencyChips.toList(),
     }..removeWhere((_, values) => values.isEmpty);
     return {
       if (_departmentFilter != _allDepartmentOption)
         'department': _departmentFilter,
       if (text.isNotEmpty) 'text': text,
       if (chips.isNotEmpty) 'chips': chips,
+      'cost': ?costFilterPayload(_costMin, _costMax, _costCurrency),
     };
   }
 
@@ -633,6 +670,11 @@ class _ProductionManagementScreenState
     _coordinatorChips = c('coordinator');
     _workStationChips = c('workStation');
     _monthChips = c('month');
+    _currencyChips = c('currency');
+    final cost = payload['cost'] is Map ? payload['cost'] as Map : const {};
+    _costMin = (cost['min'] ?? '').toString();
+    _costMax = (cost['max'] ?? '').toString();
+    _costCurrency = cost['currency']?.toString();
     _departmentFilter =
         (payload['department'] ?? _allDepartmentOption).toString();
   }
@@ -654,6 +696,12 @@ class _ProductionManagementScreenState
           label: 'Department',
           value: payload['department'].toString(),
           onRemove: () => remove((p) => p.remove('department')),
+        ),
+      if (payload['cost'] != null)
+        ActiveFilter(
+          label: 'Client Approved Cost',
+          value: costRangeLabel(payload['cost'] as Map),
+          onRemove: () => remove((p) => p.remove('cost')),
         ),
       for (final e in ((payload['chips'] as Map?) ?? const {}).entries)
         ActiveFilter(
@@ -948,7 +996,9 @@ class _ProductionManagementScreenState
         _tasksChips.length +
         _coordinatorChips.length +
         _workStationChips.length +
-        _monthChips.length;
+        _monthChips.length +
+        _currencyChips.length;
+    if (costFilterPayload(_costMin, _costMax, _costCurrency) != null) count++;
     return count;
   }
 
@@ -981,6 +1031,10 @@ class _ProductionManagementScreenState
         initialCoordinatorChips: _coordinatorChips,
         initialWorkStationChips: _workStationChips,
         initialMonthChips: _monthChips,
+        initialCurrencyChips: _currencyChips,
+        initialCostMin: _costMin,
+        initialCostMax: _costMax,
+        initialCostCurrency: _costCurrency,
       ),
     );
     if (result == null || !mounted) return;
@@ -1007,6 +1061,10 @@ class _ProductionManagementScreenState
       _coordinatorChips = result.coordinatorChips;
       _workStationChips = result.workStationChips;
       _monthChips = result.monthChips;
+      _currencyChips = result.currencyChips;
+      _costMin = result.costMin;
+      _costMax = result.costMax;
+      _costCurrency = result.costCurrency;
     });
   }
 
@@ -1482,7 +1540,7 @@ class _ProductionManagementScreenState
 
   // ─── Excel export (mirrors the template format) ──────────────────────────
   Future<void> _exportAsExcel() async {
-    const totalCols = 20;
+    const totalCols = 22;
     const lastCol = totalCols - 1;
 
     setState(() => _isExporting = true);
@@ -1539,6 +1597,8 @@ class _ProductionManagementScreenState
         14,
         14,
         14,
+        22,
+        12,
       ]);
 
       // ---- Title row ----
@@ -1617,13 +1677,15 @@ class _ProductionManagementScreenState
         TextCellValue('Frames'),
         TextCellValue('Tasks'),
         TextCellValue('Review Notes'),
-        TextCellValue('Status'),
+        TextCellValue('Client Status'),
         TextCellValue('Delivered on'),
         TextCellValue('Work station'),
         TextCellValue('Shot man-days'),
         TextCellValue('Approved Client MD'),
         TextCellValue('FL ETA'),
         TextCellValue('FL Man-days'),
+        TextCellValue('Client Approved Cost'),
+        TextCellValue('Currency'),
       ]);
       ExcelExportUtils.styleRow(
         sheet,
@@ -1661,6 +1723,8 @@ class _ProductionManagementScreenState
           _decimalCell(row['approvedClientMd']),
           TextCellValue(formatDateLikeExcel(_cellText(row['flEta']))),
           _decimalCell(row['flMandays']),
+          TextCellValue(_cellText(row['clientApprovedCost'])),
+          TextCellValue(_cellText(row['currency'])),
         ]);
         ExcelExportUtils.styleRow(
           sheet,
@@ -2336,6 +2400,12 @@ class _ProductionManagementScreenState
               tooltip: 'Download the grid in the Excel template format',
               onPressed: _exportAsExcel,
             ),
+            GridButton(
+              icon: Icons.payments_outlined,
+              label: 'Add currency',
+              tooltip: 'Add a currency to the Currency column’s list',
+              onPressed: _addCurrency,
+            ),
           ],
         ),
         GridToolbarGroup(
@@ -2366,7 +2436,12 @@ class _ProductionManagementScreenState
               label: 'Refresh',
               busy: _isLoading && _rows.isNotEmpty,
               tooltip: 'Reload rows from the server (unsynced edits are kept)',
-              onPressed: _isLoading ? null : _loadGrid,
+              onPressed: _isLoading
+                  ? null
+                  : () {
+                      _loadCurrencies();
+                      _loadGrid();
+                    },
             ),
           ],
         ),
@@ -2394,8 +2469,8 @@ class _ProductionManagementScreenState
     );
   }
 
-  // ─── Grid columns (all 20 template columns) ──────────────────────────────
-  /// Dropdown options for the Status cell. The import keeps the sheet's own
+  // ─── Grid columns (all template columns) ──────────────────────────────
+  /// Dropdown options for the Client Status cell. The import keeps the sheet's own
   /// spelling, so the values present in the grid are offered alongside the
   /// built-in list — otherwise a row reading "Plates received" would show no
   /// selection when the editor opens.
@@ -2531,7 +2606,7 @@ class _ProductionManagementScreenState
       ),
       SheetColumn(
         key: 'status',
-        label: 'Status',
+        label: 'Client Status',
         type: SheetColumnType.select,
         width: 150,
         options: _statusEditOptions(_rows),
@@ -2551,6 +2626,22 @@ class _ProductionManagementScreenState
       decimal('approvedClientMd', 'Approved Client MD'),
       date('flEta', 'FL ETA', late: true),
       decimal('flMandays', 'FL Man-days'),
+      // Free text ("1,200", "TBC"); the cost filter reads amounts out of it.
+      const SheetColumn(
+        key: 'clientApprovedCost',
+        label: 'Client Approved Cost',
+        width: 190,
+      ),
+      SheetColumn(
+        key: 'currency',
+        label: 'Currency',
+        type: SheetColumnType.select,
+        width: 100,
+        options: AppConstants.currencies,
+        // The backend only accepts listed currencies ("Add currency").
+        strictOptions: true,
+        bulkEditable: true,
+      ),
     ];
   }
 
@@ -2743,7 +2834,8 @@ class _ProductionManagementScreenState
 // Production grid filter dialog.
 //
 // Mirrors the Projects screen flow: a main list of filter tiles that open
-// searchable chip sub-pages (Status / Tasks / Personnel / Months) plus a
+// searchable chip sub-pages (Client Status / Tasks / Personnel / Months), a
+// Cost & Currency sub-page and a
 // freeform Search sub-page for the remaining columns. Apply pops a
 // [_ProductionFilterResult] back to the screen.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -2771,6 +2863,10 @@ class _ProductionFilterResult {
   final Set<String> coordinatorChips;
   final Set<String> workStationChips;
   final Set<String> monthChips;
+  final Set<String> currencyChips;
+  final String costMin;
+  final String costMax;
+  final String? costCurrency;
 
   const _ProductionFilterResult({
     required this.department,
@@ -2794,6 +2890,10 @@ class _ProductionFilterResult {
     required this.coordinatorChips,
     required this.workStationChips,
     required this.monthChips,
+    required this.currencyChips,
+    required this.costMin,
+    required this.costMax,
+    required this.costCurrency,
   });
 }
 
@@ -2837,6 +2937,10 @@ class _ProductionFilterDialog extends StatefulWidget {
   final Set<String> initialCoordinatorChips;
   final Set<String> initialWorkStationChips;
   final Set<String> initialMonthChips;
+  final Set<String> initialCurrencyChips;
+  final String initialCostMin;
+  final String initialCostMax;
+  final String? initialCostCurrency;
 
   const _ProductionFilterDialog({
     required this.optionsFuture,
@@ -2861,6 +2965,10 @@ class _ProductionFilterDialog extends StatefulWidget {
     required this.initialCoordinatorChips,
     required this.initialWorkStationChips,
     required this.initialMonthChips,
+    required this.initialCurrencyChips,
+    required this.initialCostMin,
+    required this.initialCostMax,
+    required this.initialCostCurrency,
   });
 
   @override
@@ -2878,6 +2986,11 @@ class _ProductionFilterDialogState extends State<_ProductionFilterDialog> {
   Set<String> _workStationChips = {};
   Set<String> _monthChips = {};
   Set<String> _reviewNotesChips = {};
+  Set<String> _currencyChips = {};
+  late final TextEditingController _costMin;
+  late final TextEditingController _costMax;
+  String? _costCurrency;
+  String? _costError;
 
   // Option lists. The import stores every cell verbatim, so each list starts
   // from its built-in values and is widened with the values actually present
@@ -2888,6 +3001,7 @@ class _ProductionFilterDialogState extends State<_ProductionFilterDialog> {
   List<String> _workStations = [..._workStationFilterOptions];
   List<String> _reviewNotes = [..._reviewNotesFilterOptions];
   List<String> _months = [];
+  List<String> _currencies = [...AppConstants.currencies];
   bool _isLoadingValues = true;
 
   // Department values present in the loaded rows that are not pipeline
@@ -2943,6 +3057,10 @@ class _ProductionFilterDialogState extends State<_ProductionFilterDialog> {
     _workStationChips = {...widget.initialWorkStationChips};
     _monthChips = {...widget.initialMonthChips};
     _reviewNotesChips = {...widget.initialReviewNotesChips};
+    _currencyChips = {...widget.initialCurrencyChips};
+    _costMin = TextEditingController(text: widget.initialCostMin);
+    _costMax = TextEditingController(text: widget.initialCostMax);
+    _costCurrency = widget.initialCostCurrency;
 
     _subSearchCtrl.addListener(() {
       setState(() => _subQuery = _subSearchCtrl.text);
@@ -2990,6 +3108,10 @@ class _ProductionFilterDialogState extends State<_ProductionFilterDialog> {
       _reviewNoteCounts = reviewCounts;
       _coordinators = _unique('coordinator');
       _months = _unique('month');
+      _currencies = [
+        ...AppConstants.currencies,
+        ..._distinctNotIn('currency', AppConstants.currencies),
+      ];
       _extraDepartments = gridExtraDepartments(
         _columnValues['tasks'] ?? const [],
         known: AppConstants.pipelineDepartments,
@@ -3060,6 +3182,8 @@ class _ProductionFilterDialogState extends State<_ProductionFilterDialog> {
   @override
   void dispose() {
     _subSearchCtrl.dispose();
+    _costMin.dispose();
+    _costMax.dispose();
     _controllers['reviewNotes']?.removeListener(_onReviewNotesTextChanged);
     for (final c in _controllers.values) {
       c.dispose();
@@ -3107,8 +3231,13 @@ class _ProductionFilterDialogState extends State<_ProductionFilterDialog> {
     for (final c in _controllers.values) {
       c.clear();
     }
+    _costMin.clear();
+    _costMax.clear();
     setState(() {
       _selectedDepartment = _allDepartmentOption;
+      _currencyChips = {};
+      _costCurrency = null;
+      _costError = null;
       _statusChips = {};
       _tasksChips = {};
       _coordinatorChips = {};
@@ -3119,6 +3248,18 @@ class _ProductionFilterDialogState extends State<_ProductionFilterDialog> {
   }
 
   void _apply() {
+    final costError = costRangeError(
+      _costMin.text,
+      _costMax.text,
+      _costCurrency,
+    );
+    if (costError != null) {
+      setState(() {
+        _costError = costError;
+        _subPageKey = 'cost';
+      });
+      return;
+    }
     Navigator.of(context).pop(
       _ProductionFilterResult(
         department: _selectedDepartment,
@@ -3142,6 +3283,10 @@ class _ProductionFilterDialogState extends State<_ProductionFilterDialog> {
         coordinatorChips: _coordinatorChips,
         workStationChips: _workStationChips,
         monthChips: _monthChips,
+        currencyChips: _currencyChips,
+        costMin: _costMin.text.trim(),
+        costMax: _costMax.text.trim(),
+        costCurrency: _costCurrency,
       ),
     );
   }
@@ -3149,7 +3294,9 @@ class _ProductionFilterDialogState extends State<_ProductionFilterDialog> {
   String get _subPageTitle {
     switch (_subPageKey) {
       case 'status':
-        return 'Status';
+        return 'Client Status';
+      case 'cost':
+        return 'Cost & Currency';
       case 'tasks':
         return 'Tasks';
       case 'personnel':
@@ -3227,8 +3374,8 @@ class _ProductionFilterDialogState extends State<_ProductionFilterDialog> {
         ),
         const Divider(height: 24),
         _filterListTile(
-          'Status',
-          subtitle: 'Filter by shot status',
+          'Client Status',
+          subtitle: 'Filter by client status',
           activeCount: _statusChips.length,
           onTap: () => setState(() => _subPageKey = 'status'),
         ),
@@ -3257,6 +3404,12 @@ class _ProductionFilterDialogState extends State<_ProductionFilterDialog> {
           onTap: () => setState(() => _subPageKey = 'reviewNotes'),
         ),
         _filterListTile(
+          'Cost & Currency',
+          subtitle: 'Client approved cost range and currency',
+          activeCount: _currencyChips.length + (_hasCostRange ? 1 : 0),
+          onTap: () => setState(() => _subPageKey = 'cost'),
+        ),
+        _filterListTile(
           'Search',
           subtitle: 'Shot ID, client, show, notes, dates & numbers',
           activeCount: _textFilterCount,
@@ -3272,7 +3425,7 @@ class _ProductionFilterDialogState extends State<_ProductionFilterDialog> {
       case 'status':
         return _buildChipSubPageBody([
           _ChipFieldGroup(
-            label: 'Status',
+            label: 'Client Status',
             allItems: _statuses,
             selected: _statusChips,
             onChanged: (v) => setState(() => _statusChips = v),
@@ -3339,11 +3492,78 @@ class _ProductionFilterDialogState extends State<_ProductionFilterDialog> {
             ]),
           ],
         );
+      case 'cost':
+        return _buildCostBody(context);
       case 'search':
         return _buildSearchBody(context);
       default:
         return const SizedBox.shrink();
     }
+  }
+
+  bool get _hasCostRange =>
+      _costMin.text.trim().isNotEmpty || _costMax.text.trim().isNotEmpty;
+
+  /// Cost range (min, max or both, within one currency) and currency chips.
+  Widget _buildCostBody(BuildContext context) {
+    Widget bound(TextEditingController controller, String label) => Expanded(
+      child: TextField(
+        controller: controller,
+        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        onChanged: (_) => setState(() => _costError = null),
+        decoration: InputDecoration(
+          labelText: label,
+          isDense: true,
+          border: const OutlineInputBorder(),
+        ),
+      ),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const SizedBox(height: 6),
+        Row(
+          children: [
+            bound(_costMin, 'Minimum cost'),
+            const SizedBox(width: 12),
+            bound(_costMax, 'Maximum cost'),
+          ],
+        ),
+        const SizedBox(height: 12),
+        CustomDropdown<String>(
+          labelText: 'Cost in currency',
+          hintText: 'Required with a cost range',
+          value: _costCurrency,
+          items: {
+            ..._currencies,
+            ?_costCurrency,
+            blankCurrency,
+          }.toList(),
+          itemToString: (c) => c == blankCurrency ? 'No currency set' : c,
+          onChanged: (c) => setState(() {
+            _costCurrency = c;
+            _costError = null;
+          }),
+        ),
+        const SizedBox(height: 6),
+        if (_costError != null)
+          Text(_costError!, style: const TextStyle(color: Colors.red))
+        else
+          const Text(
+            'Amounts are compared within this currency only. Empty costs and '
+            'notes such as “TBC” are left out.',
+            style: TextStyle(fontSize: 12, color: Colors.grey),
+          ),
+        const Divider(height: 28),
+        _buildGroupHeader('Show rows in currency', _currencyChips.length),
+        _buildChipGridInline(
+          [..._currencies, blankCurrency],
+          _currencyChips,
+          (v) => setState(() => _currencyChips = v),
+        ),
+      ],
+    );
   }
 
   Widget _buildChipSubPageBody(List<_ChipFieldGroup> groups) {
@@ -3588,7 +3808,7 @@ class _ProductionFilterDialogState extends State<_ProductionFilterDialog> {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Manual creation dialog — mirrors the Projects `_ShotDialog` pattern, but
-// collects the 20 production-grid template fields. The show is resolved on
+// collects the production-grid template fields. The show is resolved on
 // the backend from the client/show names (or a showId), so this dialog needs
 // no client/show picker state.
 // ─────────────────────────────────────────────────────────────────────────────
@@ -3619,6 +3839,7 @@ class _NewGridRowDialogState extends State<_NewGridRowDialog> {
   final _shotMandays = TextEditingController();
   final _approvedClientMd = TextEditingController();
   final _flMandays = TextEditingController();
+  final _clientApprovedCost = TextEditingController();
 
   final _shotsReceivedDate = TextEditingController();
   final _wipEta = TextEditingController();
@@ -3629,6 +3850,7 @@ class _NewGridRowDialogState extends State<_NewGridRowDialog> {
   final Set<String> _selectedTasks = {AppConstants.pipelineDepartments.first};
   String _month = AppConstants.months.first;
   String _status = 'Awaiting Approval';
+  String _currency = '';
 
   bool _saving = false;
   String? _error;
@@ -3707,6 +3929,7 @@ class _NewGridRowDialogState extends State<_NewGridRowDialog> {
     _shotMandays.dispose();
     _approvedClientMd.dispose();
     _flMandays.dispose();
+    _clientApprovedCost.dispose();
     _shotsReceivedDate.dispose();
     _wipEta.dispose();
     _eta.dispose();
@@ -3770,6 +3993,8 @@ class _NewGridRowDialogState extends State<_NewGridRowDialog> {
       'approvedClientMd': _approvedClientMd.text.trim(),
       'flEta': _flEta.text.trim(),
       'flMandays': _flMandays.text.trim(),
+      'clientApprovedCost': _clientApprovedCost.text.trim(),
+      'currency': _currency,
     };
 
     final response = await widget.service.createProductionGridRow(body);
@@ -3925,7 +4150,7 @@ class _NewGridRowDialogState extends State<_NewGridRowDialog> {
                     SizedBox(
                       width: halfWidth,
                       child: CustomDropdown<String>(
-                        labelText: 'Status',
+                        labelText: 'Client Status',
                         value: _status,
                         items: _gridStatusOptions,
                         itemToString: (s) => s,
@@ -4089,7 +4314,28 @@ class _NewGridRowDialogState extends State<_NewGridRowDialog> {
                     ),
                   ],
                 ),
-                // Row 10: Review Notes
+                // Row 10: Client Approved Cost + Currency
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 10,
+                  children: [
+                    SizedBox(
+                      width: halfWidth,
+                      child: CustomTextField(
+                        controller: _clientApprovedCost,
+                        labelText: 'Client Approved Cost',
+                      ),
+                    ),
+                    SizedBox(
+                      width: halfWidth,
+                      child: CurrencyDropdown(
+                        value: _currency,
+                        onChanged: (v) => setState(() => _currency = v),
+                      ),
+                    ),
+                  ],
+                ),
+                // Row 11: Review Notes
                 SizedBox(
                   width: dialogWidth,
                   child: CustomTextField(
@@ -4132,7 +4378,7 @@ class _NewGridRowDialogState extends State<_NewGridRowDialog> {
 // Import parsing helpers (isolate-safe and UI-independent).
 //
 // These mirror the Projects screen's top-level helpers but map raw rows onto
-// the 20 production-grid template columns (client, show, shot ID, frames,
+// the production-grid template columns (client, show, shot ID, frames,
 // tasks/department, status, etc.). They are top-level and chunk their work
 // with event-loop yields so the worker remains cooperative while processing
 // large files. The public entry points below run these helpers in isolates.
@@ -4419,20 +4665,24 @@ const Map<String, String> _gridTemplateFieldMap = {
   'frames': 'frames',
   'tasks': 'tasks',
   'review_notes': 'reviewNotes',
-  'status': 'status',
+  'client_status': 'status',
+  'status': 'status', // files exported before the rename
   'delivered_on': 'deliveredOn',
   'work_station': 'workStation',
   'shot_man_days': 'shotMandays',
   'approved_client_md': 'approvedClientMd',
   'fl_eta': 'flEta',
   'fl_man_days': 'flMandays',
+  'client_approved_cost': 'clientApprovedCost',
+  'currency': 'currency',
 };
 
 /// Template column order fallback (col_N keys set by the parsers):
 /// 0:S No 1:Co ordinator 2:Month 3:Shots Received Date 4:Client for Ref
 /// 5:Client 6:Show 7:WIP ETA 8:ETA 9:Shot ID 10:Frames 11:Tasks
-/// 12:Review Notes 13:Status 14:Delivered on 15:Work station
+/// 12:Review Notes 13:Client Status 14:Delivered on 15:Work station
 /// 16:Shot man-days 17:Approved Client MD 18:FL ETA 19:FL Man-days
+/// 20:Client Approved Cost 21:Currency (pastes without a header row only)
 const Map<String, int> _gridFieldColumnIndex = {
   'coordinator': 1,
   'month': 2,
@@ -4453,6 +4703,8 @@ const Map<String, int> _gridFieldColumnIndex = {
   'approvedClientMd': 17,
   'flEta': 18,
   'flMandays': 19,
+  'clientApprovedCost': 20,
+  'currency': 21,
 };
 
 /// Maps one raw import row onto the production-grid API shape. Every field
@@ -4462,6 +4714,9 @@ const Map<String, int> _gridFieldColumnIndex = {
 /// Nothing is validated, mapped or defaulted: whatever the spreadsheet cell
 /// says is what gets uploaded, so the grid is a faithful copy of the file.
 Map<String, dynamic> _toGridApiRowT(Map<String, dynamic> row) {
+  // Older files may carry unrelated extra columns past the template, so
+  // positions 20+ only count when the paste has no header row at all.
+  final headerless = row.keys.every((k) => k.startsWith('col_'));
   dynamic valueFor(String field) {
     // 1) Direct header lookup (normalized template header name).
     for (final entry in _gridTemplateFieldMap.entries) {
@@ -4473,7 +4728,7 @@ Map<String, dynamic> _toGridApiRowT(Map<String, dynamic> row) {
     }
     // 2) Positional fallback (col_N keys set by the parsers).
     final col = _gridFieldColumnIndex[field];
-    if (col != null) {
+    if (col != null && (headerless || col < 20)) {
       final colValue = row['col_$col'];
       if (colValue != null && colValue.toString().trim().isNotEmpty) {
         return colValue;
@@ -4504,8 +4759,14 @@ Map<String, dynamic> _toGridApiRowT(Map<String, dynamic> row) {
     'approvedClientMd': _toDoubleValueT(valueFor('approvedClientMd')),
     'flEta': _toGridEtaIsoDateT(valueFor('flEta')),
     'flMandays': _toDoubleValueT(valueFor('flMandays')),
+    'clientApprovedCost': str('clientApprovedCost'),
+    'currency': str('currency'),
   };
 }
+
+@visibleForTesting
+Map<String, dynamic> gridImportRowForTest(Map<String, dynamic> row) =>
+    _toGridApiRowT(row);
 
 /// Number of rows processed between event-loop yields while parsing.
 /// Keeps the UI thread (and the loader spinner) responsive on web, where

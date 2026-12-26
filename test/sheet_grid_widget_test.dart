@@ -112,6 +112,21 @@ void main() {
     expect(committed.single.changes.single.newValue, 77);
   });
 
+  testWidgets(
+    'the character that opens the editor is not selected, so typing appends',
+    (tester) async {
+      final c = await _pump(tester);
+      await _click(tester, _cellCenter(tester, c, 0, 1));
+      await tester.sendKeyEvent(LogicalKeyboardKey.digit4);
+      await tester.pumpAndSettle();
+      final text = tester.widget<TextField>(find.byType(TextField)).controller!;
+      expect(text.text, '4');
+      expect(text.selection, const TextSelection.collapsed(offset: 1));
+    },
+    // Desktop selects all text on focus by default, as web does.
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
   testWidgets('invalid value keeps the editor open with an error', (tester) async {
     final c = await _pump(tester);
     await _click(tester, _cellCenter(tester, c, 0, 1));

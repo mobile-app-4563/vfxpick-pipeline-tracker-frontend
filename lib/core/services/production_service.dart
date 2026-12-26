@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import '../constants/api_constants.dart';
+import '../constants/app_constants.dart';
 import '../services/api_controller.dart';
 import '../utils/excel_date_utils.dart';
 
@@ -241,7 +242,9 @@ class ProductionService {
   /// whole (filtered) grid is returned — used by Excel export.
   ///
   /// [filters] is applied on the server; shape:
-  /// `{"department": "ROTO", "text": {key: query}, "chips": {key: [values]}}`.
+  /// `{"department": "ROTO", "text": {key: query}, "chips": {key: [values]},
+  /// "cost": {"min": 100, "max": 500, "currency": "USD"}}`. A cost range always
+  /// names its currency, so amounts in different currencies never mix.
   ///
   /// Stored dates are repaired on the way out (see [_repairStoredGridDates])
   /// because rows written before the day/month rule was fixed carry the day in
@@ -279,7 +282,7 @@ class ProductionService {
 
   /// Distinct column values for the grid filter dialog's chip lists.
   ///
-  /// Returns `values: {coordinator, month, status, workStation, tasks}` (each
+  /// Returns `values: {coordinator, month, status, workStation, tasks, currency}` (each
   /// a list of strings) and `reviewNotes: [{value, count}]`.
   Future<Map<String, dynamic>> getProductionGridFilterOptions() async {
     try {
@@ -294,6 +297,48 @@ class ProductionService {
     } catch (e) {
       debugPrint('ProductionService.getProductionGridFilterOptions error: $e');
       return {'success': false, 'error': 'Failed to fetch filter options: $e'};
+    }
+  }
+
+  /// Currencies offered in the Currency dropdowns, from the database. Also
+  /// refreshes [AppConstants.currencies].
+  Future<Map<String, dynamic>> getCurrencies() async {
+    try {
+      final response = await _api.get(ApiConstants.productionCurrencies);
+      if (response['success'] == true) {
+        AppConstants.setCurrencies(response['currencies']);
+        return response;
+      }
+      return {
+        'success': false,
+        'error': response['error'] ?? 'Failed to fetch currencies',
+      };
+    } catch (e) {
+      debugPrint('ProductionService.getCurrencies error: $e');
+      return {'success': false, 'error': 'Failed to fetch currencies: $e'};
+    }
+  }
+
+  /// Adds [currency] for every user. The response has the stored spelling in
+  /// `currency` (an existing one is returned as is) and the full `currencies`.
+  Future<Map<String, dynamic>> addCurrency(String currency) async {
+    try {
+      final response = await _api.post(ApiConstants.productionCurrencies, {
+        'currency': currency,
+      });
+      if (response['success'] == true) {
+        AppConstants.setCurrencies(response['currencies']);
+        return response;
+      }
+      return {
+        'success': false,
+        'error': response['error'] ?? 'Failed to add the currency',
+      };
+    } on ApiException catch (e) {
+      return {'success': false, 'error': e.message};
+    } catch (e) {
+      debugPrint('ProductionService.addCurrency error: $e');
+      return {'success': false, 'error': 'Failed to add the currency: $e'};
     }
   }
 
