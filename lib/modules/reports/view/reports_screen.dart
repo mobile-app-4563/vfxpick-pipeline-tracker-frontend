@@ -13,6 +13,7 @@ import '../../../shared/widgets/dynamic_data_table.dart';
 import '../../../shared/widgets/module_ui.dart';
 import '../../auth/controller/auth_controller.dart';
 import '../controller/reports_controller.dart';
+import 'team_trend_card.dart';
 
 class ReportsScreen extends StatefulWidget {
   const ReportsScreen({super.key});
@@ -113,21 +114,25 @@ class _ReportsScreenState extends State<ReportsScreen> {
             : _headerStats(controller),
       ),
       toolbar: _toolbar(context, controller),
-      child: controller.isLoading
-          ? const SizedBox(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const TeamTrendCard(),
+          const SizedBox(height: 16),
+          if (controller.isLoading)
+            const SizedBox(
               height: 420,
               child: GridLoadingState(message: 'Loading report…'),
             )
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                if (controller.items.isNotEmpty) ...[
-                  _mandaysChart(context, controller),
-                  const SizedBox(height: 16),
-                ],
-                _table(context, controller),
-              ],
-            ),
+          else ...[
+            if (controller.items.isNotEmpty) ...[
+              _mandaysChart(context, controller),
+              const SizedBox(height: 16),
+            ],
+            _table(context, controller),
+          ],
+        ],
+      ),
     );
   }
 

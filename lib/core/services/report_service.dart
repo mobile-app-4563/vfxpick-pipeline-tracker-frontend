@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import '../constants/api_constants.dart';
+import '../models/report_trend_model.dart';
 import 'api_controller.dart';
 
 /// Reports API calls — per-department monthly / dated report.
@@ -26,6 +27,23 @@ class ReportService {
       if (year != null) params['year'] = '$year';
     }
     return _api.get(ApiConstants.reports, queryParams: params);
+  }
+
+  /// Team-wise counts for the week / month / year that contains [date].
+  Future<Map<String, dynamic>> getTrends({
+    required TrendPeriod period,
+    required TrendMetric metric,
+    required DateTime date,
+  }) {
+    String pad(int n, [int width = 2]) => '$n'.padLeft(width, '0');
+    return _api.get(
+      ApiConstants.reportsTrends,
+      queryParams: {
+        'period': period.name,
+        'metric': metric.name,
+        'date': '${pad(date.year, 4)}-${pad(date.month)}-${pad(date.day)}',
+      },
+    );
   }
 
   Future<Map<String, dynamic>> exportReport({

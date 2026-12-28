@@ -60,6 +60,7 @@ class ApiConstants {
   static String reviewIndividualExportDownload(String fileName) =>
       '/review/individual/export/download?fileName=$fileName';
   static const String reports = '/reports';
+  static const String reportsTrends = '/reports/trends';
   static const String reportsExport = '/reports/export';
   static String reportsExportDownload(String fileName) =>
       '/reports/export/download?fileName=$fileName';
