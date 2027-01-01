@@ -93,6 +93,25 @@ const Map<String, String> gridTaskAlias = <String, String>{
   'OBJ TRACK': 'OBJECT TRACK',
 };
 
+/// Task words that stay upper-case in [titleCaseTasks].
+const Set<String> _taskAcronyms = {
+  'MM', 'CGI', 'FX', 'VFX', 'DMP', 'UV', '2D', '3D', 'CG', //
+};
+
+/// A Tasks value in title case: `ROTO` → `Roto`, `camera track` →
+/// `Camera Track`, `paint / MM` → `Paint / MM`. Separators and spacing are
+/// kept. The backend stores the same spelling (`title_case_tasks` in
+/// production/grid_filters.py); keep both in step.
+String titleCaseTasks(String raw) => raw.trim().replaceAllMapped(
+  RegExp(r'[A-Za-z0-9]+'),
+  (m) {
+    final word = m[0]!;
+    final upper = word.toUpperCase();
+    if (_taskAcronyms.contains(upper)) return upper;
+    return upper[0] + word.substring(1).toLowerCase();
+  },
+);
+
 /// Separators real sheets use between two departments on one row.
 final RegExp _separator = RegExp(r'[,/&+]|\bAND\b');
 

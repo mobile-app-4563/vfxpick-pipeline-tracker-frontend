@@ -12,12 +12,9 @@ class FeedbackController extends ChangeNotifier {
 
   List<String> _departments = [];
   List<ClientModel> _clients = [];
-  List<ShowModel> _shows = [];
   List<ShotModel> _feedbackShots = [];
 
   String? selectedDepartment;
-  String? selectedClientId;
-  String? selectedShowId;
   String? selectedStatus;
 
   bool _isLoading = true;
@@ -26,7 +23,6 @@ class FeedbackController extends ChangeNotifier {
 
   List<String> get departments => _departments;
   List<ClientModel> get clients => _clients;
-  List<ShowModel> get shows => _shows;
   List<ShotModel> get feedbackShots => _feedbackShots;
   bool get isLoading => _isLoading;
   bool get isSaving => _isSaving;
@@ -56,32 +52,6 @@ class FeedbackController extends ChangeNotifier {
 
   void selectDepartment(String? department) {
     selectedDepartment = department;
-    selectedClientId = null;
-    selectedShowId = null;
-    _shows = [];
-    notifyListeners();
-  }
-
-  Future<void> selectClient(String? clientId) async {
-    selectedClientId = clientId;
-    selectedShowId = null;
-    _shows = [];
-    notifyListeners();
-
-    if (clientId == null || clientId.isEmpty) return;
-    try {
-      final resp = await _projectService.getShows(clientId);
-      _shows = ((resp['shows'] as List<dynamic>?) ?? const [])
-          .map((e) => ShowModel.fromJson(e as Map<String, dynamic>))
-          .toList();
-      notifyListeners();
-    } catch (e) {
-      debugPrint('FeedbackController.selectClient error: $e');
-    }
-  }
-
-  void selectShow(String? showId) {
-    selectedShowId = showId;
     notifyListeners();
   }
 
@@ -113,8 +83,6 @@ class FeedbackController extends ChangeNotifier {
     try {
       final resp = await _feedbackService.getClientFeedbacks(
         department: selectedDepartment,
-        clientId: selectedClientId,
-        showId: selectedShowId,
         status: selectedStatus,
       );
       _feedbackShots = ((resp['feedbacks'] as List<dynamic>?) ?? const [])

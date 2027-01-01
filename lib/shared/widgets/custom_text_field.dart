@@ -120,17 +120,22 @@ class _CustomTextFieldState extends State<CustomTextField> {
                     },
                   )
                 : widget.isDateField
-                ? IconButton(
-                    icon: Icon(
-                      Icons.calendar_today,
-                      color: isDark
-                          ? AppColors.darkTextSecondary
-                          : AppColors.lightTextSecondary,
-                      size: SizeConfig.iconSize(context, 20),
+                ? Padding(
+                    padding: EdgeInsets.only(
+                      right: SizeConfig.scaleWidth(context, 8),
                     ),
-                    onPressed: widget.onDateTap != null
-                        ? () => widget.onDateTap!(context)
-                        : null,
+                    child: IconButton(
+                      icon: Icon(
+                        Icons.calendar_today,
+                        color: isDark
+                            ? AppColors.darkTextSecondary
+                            : AppColors.lightTextSecondary,
+                        size: SizeConfig.iconSize(context, 20),
+                      ),
+                      onPressed: widget.onDateTap != null
+                          ? () => widget.onDateTap!(context)
+                          : null,
+                    ),
                   )
                 : null,
             // Fill, borders and radius come from the page's input theme.

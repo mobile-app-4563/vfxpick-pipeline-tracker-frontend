@@ -25,6 +25,11 @@ class ApiConstants {
   static String projectShowsForClient(String clientId) =>
       '/projects/clients/$clientId/shows';
   static const String projectShots = '/projects/shots';
+  static const String projectAssignments = '/projects/assignments';
+  static const String projectAssignmentsDuplicate =
+      '/projects/assignments/duplicate';
+  static const String projectAssignmentsDelete = '/projects/assignments/delete';
+  static const String projectAssignmentsClear = '/projects/assignments/clear';
   static const String projectShotsBulkUpsert = '/projects/shots/bulk-upsert';
   static const String projectShotsBulkDelete = '/projects/shots/bulk-delete';
   static String projectShot(String shotId) => '/projects/shots/$shotId';

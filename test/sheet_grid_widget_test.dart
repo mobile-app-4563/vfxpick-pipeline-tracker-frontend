@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:vfxpick_pipeline/shared/widgets/sheet_grid/grid_page_chrome.dart';
 import 'package:vfxpick_pipeline/shared/widgets/sheet_grid/sheet_grid.dart';
 
 const _cols = [
@@ -18,6 +19,7 @@ const _cols = [
     styler: SheetStatusStyles.statusPill,
     width: 120,
   ),
+  SheetColumn(key: 'eta', label: 'ETA', type: SheetColumnType.date, width: 130),
 ];
 
 // Layout constants of the test grid.
@@ -350,5 +352,87 @@ void main() {
     await tester.pump();
     expect(c.editing, isNull);
     expect(find.textContaining('Ravi Kumar is editing'), findsOneWidget);
+  });
+
+  testWidgets('the calendar icon of an open date cell picks a date', (
+    tester,
+  ) async {
+    final c = await _pump(tester);
+    await _click(tester, _cellCenter(tester, c, 0, 4));
+    await tester.sendKeyEvent(LogicalKeyboardKey.f2);
+    await tester.pumpAndSettle();
+    await _click(
+      tester,
+      tester.getCenter(find.byIcon(Icons.calendar_today_outlined)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(DatePickerDialog), findsOneWidget);
+    await tester.tap(find.text('15'));
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    final now = DateTime.now();
+    expect(
+      c.rowById('R1')!.values['eta'],
+      SheetValues.isoDate(DateTime(now.year, now.month, 15)),
+    );
+    expect(committed.single.changes.single.key, 'eta');
+    expect(c.editing, isNull);
+  });
+
+  testWidgets('a date outside the calendar range still opens the picker', (
+    tester,
+  ) async {
+    final c = await _pump(tester);
+    c.rowById('R1')!.values['eta'] = '1926-12-13';
+    await _click(tester, _cellCenter(tester, c, 0, 4));
+    await tester.sendKeyEvent(LogicalKeyboardKey.f2);
+    await tester.pumpAndSettle();
+    await _click(
+      tester,
+      tester.getCenter(find.byIcon(Icons.calendar_today_outlined)),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(find.byType(DatePickerDialog), findsOneWidget);
+  });
+
+  testWidgets('Unpin all releases every pinned column, hidden ones too', (
+    tester,
+  ) async {
+    final c = await _pump(tester);
+    c
+      ..setPinned('md', true)
+      ..setPinned('status', true)
+      ..setHidden('status', true);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Unpin all (2)'));
+    await tester.pumpAndSettle();
+    expect(c.pinnedCount, 0);
+    expect(c.allColumns.any((col) => c.isPinned(col.key)), isFalse);
+    expect(find.textContaining('Unpin all'), findsNothing);
+  });
+
+  testWidgets('a short window keeps the whole grid on screen', (tester) async {
+    await _pump(tester);
+    final c = _controller();
+    for (final height in const [420.0, 520.0, 800.0]) {
+      await tester.binding.setSurfaceSize(Size(900, height));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: Scaffold(
+            body: GridPageBody(
+              chrome: const [SizedBox(height: 260, child: Text('chrome'))],
+              grid: SheetGrid(controller: c),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final grid = tester.getRect(find.byType(SheetGrid));
+      expect(grid.bottom, lessThanOrEqualTo(height), reason: '$height');
+      expect(grid.height, greaterThan(300), reason: '$height');
+      expect(tester.takeException(), isNull);
+    }
   });
 }

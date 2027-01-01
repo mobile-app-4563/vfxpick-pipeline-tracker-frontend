@@ -246,7 +246,7 @@ void main() {
       fail = false;
       await _tap(t, find.text('Retry'));
       expect(
-        find.text('No shows were allocated in this period.'),
+        find.text('No Delivered or WIP shows were received in this period.'),
         findsOneWidget,
       );
       expect(find.text('Monday'), findsOneWidget);

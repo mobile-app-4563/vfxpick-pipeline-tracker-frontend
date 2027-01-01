@@ -115,12 +115,11 @@ class _ColumnMenuPanelState extends State<_ColumnMenuPanel> {
   }
 
   Future<void> _pickDate(bool from) async {
-    final initial = (from ? _draft.from : _draft.to) ?? DateTime.now();
     final picked = await showDatePicker(
       context: context,
-      initialDate: initial,
-      firstDate: DateTime(2000),
-      lastDate: DateTime(2100),
+      initialDate: SheetValues.pickerInitialDate(from ? _draft.from : _draft.to),
+      firstDate: SheetValues.pickerFirstDate,
+      lastDate: SheetValues.pickerLastDate,
     );
     if (picked == null) return;
     setState(() => from ? _draft.from = picked : _draft.to = picked);
@@ -340,7 +339,7 @@ class _ColumnMenuPanelState extends State<_ColumnMenuPanel> {
         style: OutlinedButton.styleFrom(
           foregroundColor: Colors.white,
           side: const BorderSide(color: _panelBorder),
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
+          padding: const EdgeInsets.fromLTRB(6, 10, 12, 10),
         ),
         child: Row(children: [
           Expanded(
@@ -425,6 +424,12 @@ Future<void> showSheetColumnsDialog(BuildContext context, SheetController contro
           ),
           actions: [
             TextButton(onPressed: controller.resetLayout, child: const Text('Reset to role default')),
+            TextButton(
+              onPressed: controller.allColumns.any((c) => controller.isPinned(c.key))
+                  ? controller.unpinAll
+                  : null,
+              child: const Text('Unpin all'),
+            ),
             TextButton(onPressed: controller.showAllColumns, child: const Text('Show all')),
             ElevatedButton(onPressed: () => Navigator.pop(ctx), child: const Text('Done')),
           ],
@@ -510,20 +515,23 @@ class _BulkEditDialogState extends State<_BulkEditDialog> {
       errorText: _errors[col.key],
       hintText: col.type == SheetColumnType.date ? 'YYYY-MM-DD (blank clears)' : 'Blank clears the value',
       suffixIcon: col.type == SheetColumnType.date
-          ? IconButton(
-              icon: const Icon(Icons.calendar_today_outlined, size: 16),
-              onPressed: () async {
-                final d = await showDatePicker(
-                  context: context,
-                  initialDate: SheetValues.asDate(ctrl.text) ?? DateTime.now(),
-                  firstDate: DateTime(2000),
-                  lastDate: DateTime(2100),
-                );
-                if (d != null) {
-                  ctrl.text = displayDate(d);
-                  enable();
-                }
-              },
+          ? Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: IconButton(
+                icon: const Icon(Icons.calendar_today_outlined, size: 16),
+                onPressed: () async {
+                  final d = await showDatePicker(
+                    context: context,
+                    initialDate: SheetValues.pickerInitialDate(ctrl.text),
+                    firstDate: SheetValues.pickerFirstDate,
+                    lastDate: SheetValues.pickerLastDate,
+                  );
+                  if (d != null) {
+                    ctrl.text = displayDate(d);
+                    enable();
+                  }
+                },
+              ),
             )
           : null,
     );

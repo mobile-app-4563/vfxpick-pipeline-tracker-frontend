@@ -184,6 +184,20 @@ class SheetValues {
     return DateTime.tryParse(text) ?? parseDate(text);
   }
 
+  /// Range every date picker of the grids offers.
+  static final DateTime pickerFirstDate = DateTime(2000);
+  static final DateTime pickerLastDate = DateTime(2100);
+
+  /// Day a date picker opens on: [value]'s date, or today. A date outside the
+  /// picker's range (a mistyped year) is moved into it, because the picker
+  /// refuses to open otherwise.
+  static DateTime pickerInitialDate(Object? value) {
+    final date = asDate(value) ?? DateTime.now();
+    if (date.isBefore(pickerFirstDate)) return pickerFirstDate;
+    if (date.isAfter(pickerLastDate)) return pickerLastDate;
+    return date;
+  }
+
   static num? asNum(Object? value) {
     if (value == null) return null;
     if (value is num) return value;

@@ -33,6 +33,7 @@ class BiddingController extends ChangeNotifier {
   // Active Shows page.
   List<Map<String, dynamic>> _activeShows = [];
   Map<String, int> _activeSummary = const {};
+  List<Map<String, dynamic>> _activeDepartments = const [];
   List<String> _activeClientOptions = const [];
   List<String> _activeTaskOptions = const [];
   bool _activeShowsLoading = true;
@@ -48,6 +49,9 @@ class BiddingController extends ChangeNotifier {
   int get activeClientCount => _activeSummary['activeClients'] ?? 0;
   int get activeShowCount => _activeSummary['activeShows'] ?? 0;
   int get activeShotCount => _activeSummary['activeShots'] ?? 0;
+
+  /// Per department (`ROTO`, `PAINT`, …): `totalShows`, `mandays`, `eta`.
+  List<Map<String, dynamic>> get activeDepartments => _activeDepartments;
   List<String> get activeClientOptions => _activeClientOptions;
   List<String> get activeTaskOptions => _activeTaskOptions;
   String get activeSearch => _activeSearch;
@@ -102,6 +106,10 @@ class BiddingController extends ChangeNotifier {
         for (final e in summary.entries)
           e.key.toString(): (e.value as num?)?.toInt() ?? 0,
       };
+      _activeDepartments = [
+        for (final e in (response['departments'] as List?) ?? const [])
+          if (e is Map) Map<String, dynamic>.from(e),
+      ];
       final options = (response['options'] as Map?) ?? const {};
       List<String> strings(dynamic raw) =>
           ((raw as List<dynamic>?) ?? const []).map((e) => '$e').toList();
@@ -112,6 +120,7 @@ class BiddingController extends ChangeNotifier {
       _activeShowsError = e is ApiException ? e.message : '$e';
       _activeShows = [];
       _activeSummary = const {};
+      _activeDepartments = const [];
     }
     _activeShowsLoading = false;
     notifyListeners();

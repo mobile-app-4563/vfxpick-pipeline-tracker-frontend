@@ -22,8 +22,10 @@ class ProjectService {
         'showName': showName,
       });
 
-  /// [scope] `'active'` returns only shots whose Client Status is WIP or
-  /// awaiting approval (the Projects listing). Other modules leave it out.
+  /// With [scope] the live Production shots are returned, one row per artist
+  /// assignment (the Projects grid): `'active'` = Client Status WIP or
+  /// awaiting approval, `'all'` = every shot. Other modules leave it out and
+  /// get the Tasks shots.
   Future<Map<String, dynamic>> getShots({
     String? department,
     String? clientId,
@@ -43,6 +45,31 @@ class ProjectService {
     if (offset != null) params['offset'] = offset.toString();
     return _api.get(ApiConstants.projectShots, queryParams: params);
   }
+
+  /// Saves cells of the Projects grid. [rows] hold `pmRowId`,
+  /// `assignmentId` (null while the shot has none) and `updates`.
+  Future<Map<String, dynamic>> saveAssignments(
+    List<Map<String, dynamic>> rows, {
+    String? source,
+    String? batchId,
+  }) => _api.patch(
+    ApiConstants.projectAssignments,
+    body: {'rows': rows, 'source': ?source, 'batchId': ?batchId},
+  );
+
+  /// Adds a row for another artist below [target]
+  /// (`pmRowId` + `assignmentId`).
+  Future<Map<String, dynamic>> duplicateAssignment(
+    Map<String, dynamic> target,
+  ) => _api.post(ApiConstants.projectAssignmentsDuplicate, target);
+
+  Future<Map<String, dynamic>> deleteAssignments(
+    List<Map<String, dynamic>> items,
+  ) => _api.post(ApiConstants.projectAssignmentsDelete, {'items': items});
+
+  Future<Map<String, dynamic>> clearAssignments(
+    List<Map<String, dynamic>> items,
+  ) => _api.post(ApiConstants.projectAssignmentsClear, {'items': items});
 
   Future<Map<String, dynamic>> createShot(Map<String, dynamic> body) =>
       _api.post(ApiConstants.projectShots, body);

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../../core/constants/app_colors.dart';
@@ -821,6 +823,62 @@ class GridEmptyState extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Body of a spreadsheet page: [chrome] (header, toolbar, filters) above
+/// [grid], which fills the rest of the window so its horizontal scrollbar is
+/// always on screen. In a short window the chrome scrolls in the space left
+/// over instead of pushing the bottom of the grid below the fold.
+class GridPageBody extends StatelessWidget {
+  const GridPageBody({super.key, required this.chrome, required this.grid});
+
+  final List<Widget> chrome;
+  final Widget grid;
+
+  /// Height kept for the grid (its toolbar, header, a few rows, scrollbar and
+  /// status bar).
+  static const double _minGridHeight = 340;
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final height = constraints.maxHeight;
+        final gap = height >= 560 ? 16.0 : 4.0;
+        // Too small even for the grid alone: let the page scroll.
+        if (height < _minGridHeight) {
+          return SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ...chrome,
+                SizedBox(height: _minGridHeight, child: grid),
+              ],
+            ),
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: math.max(0, height - gap - _minGridHeight),
+              ),
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: chrome,
+                ),
+              ),
+            ),
+            Expanded(child: grid),
+            SizedBox(height: gap),
+          ],
+        );
+      },
     );
   }
 }

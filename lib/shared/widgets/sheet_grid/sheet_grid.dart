@@ -291,8 +291,13 @@ class _SheetGridState extends State<SheetGrid>
       _showStatus(m, error: error);
       _previousMessageHandler?.call(m, error: error);
     };
-    p?.addListener(_onPresence);
-    _onPresence();
+    if (p == null) return;
+    p.addListener(_onPresence);
+    // The cursors go to the controller, whose other listeners (the host page)
+    // can't rebuild while this widget is being built.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && widget.presence == p) _onPresence();
+    });
   }
 
   void _detach(SheetController c, GridPresenceClient? p) {
@@ -641,6 +646,10 @@ class _SheetGridState extends State<SheetGrid>
     if (_inScrollbarGutter(p)) return;
     final hit = _hitAt(p);
     if (hit == null || hit.header) return;
+
+    // A press inside the open editor belongs to it: its calendar button,
+    // dropdown arrow and text cursor.
+    if (ctrl.editing != null && hit.cell == ctrl.editing) return;
 
     // An open editor commits first; an invalid value keeps it open.
     if (ctrl.editing != null) {
@@ -1545,6 +1554,7 @@ class _SheetGridState extends State<SheetGrid>
           child: Scrollbar(
             controller: _h,
             thumbVisibility: true,
+            trackVisibility: true,
             child: body,
           ),
         ),
@@ -2005,7 +2015,10 @@ class _SheetGridState extends State<SheetGrid>
               }
             },
             itemBuilder: (_) => [
-              const PopupMenuItem(value: 0, child: Text('No frozen columns')),
+              const PopupMenuItem(
+                value: 0,
+                child: Text('No frozen columns'),
+              ),
               for (var n = 1; n <= math.min(4, ctrl.colCount); n++)
                 PopupMenuItem(
                   value: n,
@@ -2020,6 +2033,15 @@ class _SheetGridState extends State<SheetGrid>
                 ),
             ],
           ),
+          if (ctrl.pinnedCount > 0)
+            Tooltip(
+              message: 'Unpin every pinned column',
+              child: TextButton.icon(
+                onPressed: ctrl.unpinAll,
+                icon: const Icon(Icons.push_pin_outlined, size: 17),
+                label: Text('Unpin all (${ctrl.pinnedCount})'),
+              ),
+            ),
           if (ctrl.groupOf != null) ...[
             icon(
               ctrl.grouping ? Icons.workspaces : Icons.workspaces_outline,
@@ -2864,9 +2886,9 @@ class _CellEditorState extends State<_CellEditor> {
     _pickerOpen = true;
     final picked = await showDatePicker(
       context: context,
-      initialDate: SheetValues.asDate(_text.text) ?? DateTime.now(),
-      firstDate: DateTime(2000),
-      lastDate: DateTime(2100),
+      initialDate: SheetValues.pickerInitialDate(_text.text),
+      firstDate: SheetValues.pickerFirstDate,
+      lastDate: SheetValues.pickerLastDate,
     );
     _pickerOpen = false;
     if (!mounted) return;
@@ -2930,10 +2952,13 @@ class _CellEditorState extends State<_CellEditor> {
         suffixIcon: isDate
             ? InkWell(
                 onTap: _pickDate,
-                child: const Icon(
-                  Icons.calendar_today_outlined,
-                  size: 14,
-                  color: _kMuted,
+                child: const Padding(
+                  padding: EdgeInsets.only(right: 8),
+                  child: Icon(
+                    Icons.calendar_today_outlined,
+                    size: 14,
+                    color: _kMuted,
+                  ),
                 ),
               )
             : (_hasOptions

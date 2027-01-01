@@ -14,16 +14,13 @@ import 'package:provider/provider.dart';
 import '../../../core/constants/api_constants.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/constants/app_constants.dart';
-import '../../../core/models/shot_model.dart';
 import '../../../core/providers/access_provider.dart';
 import '../../../core/services/api_controller.dart';
 import '../../../core/services/grid_session_store.dart';
 import '../../../core/services/presence_service.dart';
-import '../../../core/services/project_service.dart';
 import '../../../core/services/team_service.dart';
 import '../../../core/utils/excel_date_utils.dart';
 import '../../../core/utils/excel_export_utils.dart';
-import '../../../core/utils/grid_filter_utils.dart';
 import '../../../core/utils/show_resolver.dart';
 import '../../../core/utils/size_config.dart';
 import '../../../shared/widgets/custom_dropdown.dart';
@@ -31,6 +28,7 @@ import '../../../shared/widgets/custom_text_field.dart';
 import '../../../shared/widgets/sheet_grid/grid_page_chrome.dart';
 import '../../../shared/widgets/sheet_grid/sheet_grid.dart';
 import '../../auth/controller/auth_controller.dart';
+import '../../production_management/utils/grid_department_mapper.dart';
 import '../controller/projects_controller.dart';
 
 class ProjectsScreen extends StatefulWidget {
@@ -46,15 +44,6 @@ class ProjectsScreen extends StatefulWidget {
   @override
   State<ProjectsScreen> createState() => _ProjectsScreenState();
 }
-
-/// Dropdown options for the PRIORITY grid column. 'None' is the default and
-/// represents an unset/null priority value (cleared to '' on the backend).
-const List<String> _priorityOptions = [
-  'None',
-  'Priority 1',
-  'Priority 2',
-  'Priority 3',
-];
 
 /// Column labels shown in the Paste CSV dialog (positional order). Index N of
 /// a pasted row maps to the N-th column — keep in sync with
@@ -126,161 +115,86 @@ const List<String> _projectPositionalTemplate = [
 ];
 
 class _ProjectsScreenState extends State<ProjectsScreen> {
+  static const String _gridId = 'projects';
+  static const String _all = ProjectController.allOption;
+
+  static const List<String> _levelOptions = [
+    'Easy',
+    'Medium',
+    'Hard',
+    'Key level shot',
+  ];
+  static const List<String> _complexityOptions = [
+    'Low',
+    'Medium',
+    'High',
+    'Critical',
+  ];
+  static const List<String> _supportOptions = ['Roto', 'Paint', 'MM', 'Comp'];
+  static const List<String> _statusOptions = [
+    'Assigned',
+    'WIP',
+    'HOLD',
+    'RTU',
+    'Uploaded',
+  ];
+
   final TextEditingController _csvPasteController = TextEditingController();
-
-  // ── Text-based filters (freeform search) ──
-  String _shotIdFilter = '';
-  String _startFrameFilter = '';
-  String _endFrameFilter = '';
-  String _totalFramesFilter = '';
-  String _allocationDateFilter = '';
-  String _allocationEtaFilter = '';
-  String _startingDateFilter = '';
-  String _completeDateFilter = '';
-  String _clientEtaFilter = '';
-  String _dueDateFilter = '';
-  String _dailyWipFilter = '';
-  String _mandaysFilter = '';
-  String _consumedMandaysFilter = '';
-  String _savedMandaysFilter = '';
-  String _approvedVersionFilter = '';
-  String _commentsFilter = '';
-  String _uploadedOnFilter = '';
-
-  // ── Chip-based filters (multi-select from unique values) ──
-  Set<String> _coordinatorChips = {};
-  Set<String> _artistNameChips = {};
-  Set<String> _levelOfShotChips = {};
-  Set<String> _approvedByChips = {};
-  Set<String> _complexityChips = {};
-  Set<String> _statusChips = {};
-  Set<String> _internalStatusChips = {};
-  Set<String> _priorityChips = {};
-  Set<String> _fromRotoChips = {};
-  Set<String> _fromPaintChips = {};
-  Set<String> _fromMmChips = {};
-  Set<String> _fromCompChips = {};
-
   bool _isImporting = false;
   bool _isSavingImport = false;
   final List<String> _importFeedback = [];
   bool _isExporting = false;
+  bool _isChangingRows = false;
   bool _isBroadAccess = false;
   bool _isArtist = false;
-  bool _canCreateClientShow = false;
-  bool _canCreateShot = false;
-  bool _isDeleting = false;
-  // Per-department delete switch from the Access Provider page. When the
-  // user's department is disabled, bulk delete is hidden for them.
+  // Per-department switches from the Access Provider page. They follow the
+  // page live through [_onAccessChanged].
   bool _deleteEnabled = true;
-  // Keeps [_deleteEnabled] in sync when an Admin toggles the kill-switch on
-  // the Access Provider page while this screen is mounted.
-  VoidCallback? _deleteEnabledListener;
-  // Per-department import switch from the Access Provider page. When the
-  // user's department is disabled, Import File / Paste CSV / New Shot are
-  // hidden for them.
   bool _importEnabled = true;
-  // Keeps [_importEnabled] (and the create FAB that follows it) in sync when
-  // an Admin toggles the import switch on the Access Provider page while this
-  // screen is mounted.
-  VoidCallback? _importEnabledListener;
+  AccessProvider? _access;
+
+  /// The user's own department when they may only work in that one.
   String? _roleDepartment;
 
-  // Existing artist / coordinator names for the grid's dropdowns. Loaded
-  // once from /teams; an empty artist list falls back to free text.
+  // ── Filters above the grid (by name, as Production spells them) ──
+  String _department = _all;
+  String _client = _all;
+  String _show = _all;
+
+  // Artist names for the grid's dropdown; free text when it can't be loaded.
   final TeamService _teamService = TeamService();
   List<String> _artistNames = const [];
-  List<String> _coordinatorNames = const [];
-
-  // Show/hide the spreadsheet-style cell borders on the grid (toggled via the
-  // "Cell Borders" button in the toolbar).
   bool _showCellBorders = true;
 
   // ── Spreadsheet grid ──
   // Every edit (typing, paste, fill, bulk edit, replace, undo) saves straight
   // to the backend through [_onSheetCommit].
-  late final SheetController _sheet = SheetController(
-    columns: _sheetColumns(context.read<ProjectController>()),
-    onCommit: _onSheetCommit,
-    createDraftRow: _newDraftRow,
-  );
+  late final SheetController _sheet =
+      SheetController(columns: _sheetColumns(), onCommit: _onSheetCommit)
+        // Grouped by the Production package, like the Production grid.
+        ..groupOf = _packageKeyOf
+        ..groupLabel = _packageLabel
+        ..groupScopedSortKeys = const {'sNo'};
   GridPresenceClient? _presence;
   StreamSubscription<PresenceRowUpdate>? _rowUpdateSub;
   StreamSubscription<String>? _rowsChangedSub;
+  Timer? _reloadTimer;
   String _userId = '';
   String? _userRole;
-  int _draftSeq = 0;
-  bool _isSavingDrafts = false;
-  // What was last pushed into [_sheet] (rows and dropdown option lists).
-  String _sheetRowsSignature = '';
-  String _sheetColumnsSignature = '';
-  List<Map<String, dynamic>> _pendingSheetRows = const [];
+  // What was last pushed into [_sheet].
+  String _sheetSignature = '';
+  int _artistNamesShown = 0;
   bool _sheetSyncScheduled = false;
 
-  /// Checked rows that exist on the server.
-  Set<String> get _selectedShotIds =>
-      _sheet.checkedRowIds.where((id) => !id.startsWith('draft-')).toSet();
-
-  // ── Row cache to avoid rebuilding all row Maps on every setState ──
-  List<Map<String, dynamic>>? _cachedRows;
-  int _cachedShotsLength = -1;
-  int _cachedShotsRevision = -1;
-
-  // ── Filtered-grid cache: filtered rows are re-computed ONLY when the shots
-  //    list or any filter (Filters dialog) changes. ──
-  List<Map<String, dynamic>>? _cachedFilteredRows;
-  String _filterSignature = '';
-
-  /// Signature of everything that affects the main grid's filtered rows.
-  /// Page changes are deliberately NOT included — the filtered list is reused
-  /// across page flips, only the visible slice changes.
-  String _buildShotFilterSignature(ProjectController controller) {
-    String join(Set<String> s) =>
-        s.isEmpty ? '' : (s.toList()..sort()).join(',');
-    return [
-      controller.shots.length,
-      _shotIdFilter,
-      _startFrameFilter,
-      _endFrameFilter,
-      _totalFramesFilter,
-      _allocationDateFilter,
-      _allocationEtaFilter,
-      _startingDateFilter,
-      _completeDateFilter,
-      _clientEtaFilter,
-      _dueDateFilter,
-      _dailyWipFilter,
-      _mandaysFilter,
-      _consumedMandaysFilter,
-      _savedMandaysFilter,
-      _approvedVersionFilter,
-      _commentsFilter,
-      _uploadedOnFilter,
-      join(_coordinatorChips),
-      join(_artistNameChips),
-      join(_levelOfShotChips),
-      join(_approvedByChips),
-      join(_complexityChips),
-      join(_statusChips),
-      join(_internalStatusChips),
-      join(_priorityChips),
-      join(_fromRotoChips),
-      join(_fromPaintChips),
-      join(_fromMmChips),
-      join(_fromCompChips),
-    ].join('|');
-  }
+  /// A row just added by [_addArtist] that the grid doesn't have yet.
+  String? _newRowId;
 
   @override
   void initState() {
     super.initState();
     _userId = context.read<AuthController>().currentUser?.userId ?? '';
-    // Grid edits / new rows are worth remembering across a reload.
-    _sheet.addListener(_scheduleSessionSave);
     _loadTeamMemberNames();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _setupRoleAccess();
-    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _start());
   }
 
   Future<void> _loadTeamMemberNames() async {
@@ -293,277 +207,137 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
               .toSet()
               .toList()
             ..sort();
-      final coordinators =
-          members
-              .where(
-                (member) => member.role.trim().toLowerCase() == 'coordinator',
-              )
-              .map((member) => member.name.trim())
-              .where((name) => name.isNotEmpty)
-              .toSet()
-              .toList()
-            ..sort();
-      if (!mounted) return;
-      setState(() {
-        _artistNames = names;
-        _coordinatorNames = coordinators;
-      });
+      if (mounted) setState(() => _artistNames = names);
     } catch (_) {
-      // Keep the list empty — the Artist Name cell then edits as free text.
+      // Keep the list empty: the Artist Name cell then edits as free text.
     }
   }
 
   @override
   void dispose() {
-    final listener = _deleteEnabledListener;
-    if (listener != null) {
-      context.read<AccessProvider>().removeListener(listener);
-    }
-    final importListener = _importEnabledListener;
-    if (importListener != null) {
-      context.read<AccessProvider>().removeListener(importListener);
-    }
+    _access?.removeListener(_onAccessChanged);
+    _reloadTimer?.cancel();
     _rowUpdateSub?.cancel();
     _rowsChangedSub?.cancel();
     _presence?.dispose();
-    _sheet.removeListener(_scheduleSessionSave);
-    if (_sessionReady && _userId.isNotEmpty) GridSessionStore.flush(_sessionKey);
+    if (_sessionReady && _userId.isNotEmpty)
+      GridSessionStore.flush(_sessionKey);
     _sheet.dispose();
     _csvPasteController.dispose();
     super.dispose();
   }
 
-  Future<void> _setupRoleAccess() async {
-    final auth = context.read<AuthController>();
-    final user = auth.currentUser;
+  void _onAccessChanged() {
+    if (!mounted) return;
+    final department = context.read<AuthController>().currentUser?.department;
+    final delete = _access!.deleteEnabledForDepartment(department);
+    final import = _access!.importEnabledForDepartment(department);
+    if (delete == _deleteEnabled && import == _importEnabled) return;
+    setState(() {
+      _deleteEnabled = delete;
+      _importEnabled = import;
+    });
+  }
 
+  Future<void> _start() async {
+    if (!mounted) return;
+    final user = context.read<AuthController>().currentUser;
+    final controller = context.read<ProjectController>();
     _isArtist = user?.role == AppConstants.roleArtist;
     // Artists view the grid but cannot edit cells.
     _sheet.readOnly = _isArtist;
     _userId = user?.userId ?? '';
     _userRole = user?.role;
-    // Live presence: cursors/locks of other users, and shots they save.
-    if (_presence == null) {
-      final presence = GridPresenceClient(grid: _gridId)..connect();
-      final projects = context.read<ProjectController>();
-      _rowUpdateSub = presence.rowUpdates.listen(
-        (u) => projects.applyRemoteShot(u.row),
-      );
-      _rowsChangedSub = presence.rowsChanged.listen(_onRemoteRowsChanged);
-      _presence = presence;
-    }
     _isBroadAccess = AppConstants.broadAccessRoles.contains(user?.role);
     _roleDepartment =
-        AppConstants.pipelineDepartments.contains(user?.department)
+        !_isBroadAccess &&
+            AppConstants.pipelineDepartments.contains(user?.department)
         ? user?.department
         : null;
-    _deleteEnabled = context.read<AccessProvider>().deleteEnabledForDepartment(
-      user?.department,
-    );
-    _importEnabled = context.read<AccessProvider>().importEnabledForDepartment(
-      user?.department,
-    );
-    final access = context.read<AccessProvider>();
-    _deleteEnabledListener = () {
-      if (!mounted) return;
-      final enabled = context.read<AccessProvider>().deleteEnabledForDepartment(
-        user?.department,
-      );
-      if (enabled != _deleteEnabled) {
-        setState(() => _deleteEnabled = enabled);
-      }
-    };
-    access.addListener(_deleteEnabledListener!);
-    // Import switch drives Import File / Paste CSV AND New Shot — mirror the
-    // delete listener so toggling it live hides/shows the affordances.
-    _importEnabledListener = () {
-      if (!mounted) return;
-      final enabled = context.read<AccessProvider>().importEnabledForDepartment(
-        user?.department,
-      );
-      if (enabled != _importEnabled) {
-        setState(() {
-          _importEnabled = enabled;
-          _canCreateShot = enabled;
-        });
-      }
-    };
-    access.addListener(_importEnabledListener!);
+    _access = context.read<AccessProvider>()..addListener(_onAccessChanged);
+    _onAccessChanged();
+    // Live presence: cursors/locks of other users, and rows they save.
+    final presence = _presence = GridPresenceClient(grid: _gridId)..connect();
+    _rowUpdateSub = presence.rowUpdates.listen(_onRemoteRowUpdate);
+    _rowsChangedSub = presence.rowsChanged.listen((_) => _reloadSoon());
 
-    _canCreateClientShow = _isBroadAccess;
-    // Import switch is the data-entry gate: users granted the module (via the
-    // Access Provider matrix) whose department has import enabled can create
-    // shots, and see the Import File / Paste CSV toolbar.
-    _canCreateShot = _importEnabled;
-
-    final controller = context.read<ProjectController>();
     final uri = GoRouterState.of(context).uri;
-    final query = uri.queryParameters;
     _lastRouteQuery = uri.query;
     final session = _userId.isEmpty
         ? null
         : await GridSessionStore.load(_sessionKey);
     if (!mounted) return;
-    await controller.init();
-    if (!mounted) return;
-
-    // A link (e.g. from the Dashboard) decides the scope; otherwise the
-    // department / client / show the user last worked in comes back.
-    final fromLink = const ['department', 'clientId', 'showId'].any(
-      query.containsKey,
-    );
-    final savedScope = session?['scope'];
-    await _applyScope(
-      controller,
-      fromLink || savedScope is! Map
-          ? query
-          : Map<String, dynamic>.from(savedScope),
-    );
-    if (!mounted) return;
-    if (session != null) _applySession(session);
+    setState(() {
+      if (session != null) _applySession(session);
+    });
+    // setScope loads the rows itself when the scope differs.
+    final scope = ProjectScope.fromApi(session?['scope']);
+    if (scope == controller.scope) {
+      await controller.loadRows();
+    } else {
+      await controller.setScope(scope);
+    }
+    await _applyLink(uri.queryParameters);
     _sessionReady = true;
-    setState(() {});
+    unawaited(controller.ensureLookups());
   }
 
-  /// Selects department / client / show from [scope] (ids or 'All'),
-  /// skipping values that no longer exist or the user may not open.
-  Future<void> _applyScope(
-    ProjectController controller,
-    Map<String, dynamic> scope,
-  ) async {
-    const all = ProjectController.allOption;
-    final dept = scope['department']?.toString();
-    final clientId = scope['clientId']?.toString();
-    final showId = scope['showId']?.toString();
-    if (!_isBroadAccess && _roleDepartment != null) {
-      controller.selectDepartment(_roleDepartment!);
-    } else if (dept != null &&
-        (dept == all || controller.departments.contains(dept))) {
-      controller.selectDepartment(dept);
-    }
-    if (clientId != null &&
-        clientId != all &&
-        clientId != controller.selectedClientId &&
-        controller.clients.any((c) => c.clientId == clientId)) {
-      await controller.selectClient(clientId);
-    }
-    if (showId != null &&
-        showId != all &&
-        showId != controller.selectedShowId &&
-        controller.shows.any((s) => s.showId == showId)) {
-      await controller.selectShow(showId);
-    }
-  }
-
-  // ─── Session persistence (survives a page reload) ─────────────────────────
+  // ─── Session & links ──────────────────────────────────────────────────────
   bool _sessionReady = false;
   String? _lastRouteQuery;
 
-  String get _sessionKey => 'projects.$_userId';
-
-  /// Filters-dialog text fields: key -> (read, write).
-  Map<String, (String Function(), void Function(String))> get _textFilters => {
-    'shotId': (() => _shotIdFilter, (v) => _shotIdFilter = v),
-    'startFrame': (() => _startFrameFilter, (v) => _startFrameFilter = v),
-    'endFrame': (() => _endFrameFilter, (v) => _endFrameFilter = v),
-    'totalFrames': (() => _totalFramesFilter, (v) => _totalFramesFilter = v),
-    'allocationDate': (() => _allocationDateFilter, (v) => _allocationDateFilter = v),
-    'allocationEta': (() => _allocationEtaFilter, (v) => _allocationEtaFilter = v),
-    'startingDate': (() => _startingDateFilter, (v) => _startingDateFilter = v),
-    'completeDate': (() => _completeDateFilter, (v) => _completeDateFilter = v),
-    'clientEta': (() => _clientEtaFilter, (v) => _clientEtaFilter = v),
-    'dueDate': (() => _dueDateFilter, (v) => _dueDateFilter = v),
-    'dailyWip': (() => _dailyWipFilter, (v) => _dailyWipFilter = v),
-    'mandays': (() => _mandaysFilter, (v) => _mandaysFilter = v),
-    'consumedMandays': (() => _consumedMandaysFilter, (v) => _consumedMandaysFilter = v),
-    'savedMandays': (() => _savedMandaysFilter, (v) => _savedMandaysFilter = v),
-    'approvedVersion': (() => _approvedVersionFilter, (v) => _approvedVersionFilter = v),
-    'comments': (() => _commentsFilter, (v) => _commentsFilter = v),
-    'uploadedOn': (() => _uploadedOnFilter, (v) => _uploadedOnFilter = v),
-  };
-
-  /// Filters-dialog chip fields: key -> (read, write).
-  Map<String, (Set<String> Function(), void Function(Set<String>))>
-  get _chipFilters => {
-    'coordinator': (() => _coordinatorChips, (v) => _coordinatorChips = v),
-    'artistName': (() => _artistNameChips, (v) => _artistNameChips = v),
-    'levelOfShot': (() => _levelOfShotChips, (v) => _levelOfShotChips = v),
-    'approvedBy': (() => _approvedByChips, (v) => _approvedByChips = v),
-    'complexity': (() => _complexityChips, (v) => _complexityChips = v),
-    'status': (() => _statusChips, (v) => _statusChips = v),
-    'internalStatus': (() => _internalStatusChips, (v) => _internalStatusChips = v),
-    'priority': (() => _priorityChips, (v) => _priorityChips = v),
-    'fromRoto': (() => _fromRotoChips, (v) => _fromRotoChips = v),
-    'fromPaint': (() => _fromPaintChips, (v) => _fromPaintChips = v),
-    'fromMm': (() => _fromMmChips, (v) => _fromMmChips = v),
-    'fromComp': (() => _fromCompChips, (v) => _fromCompChips = v),
-  };
-
-  Map<String, dynamic> _sessionJson() {
-    final controller = context.read<ProjectController>();
-    return {
-      'scope': {
-        'department': controller.selectedDepartment,
-        'clientId': controller.selectedClientId,
-        'showId': controller.selectedShowId,
-      },
-      'text': {
-        for (final e in _textFilters.entries)
-          if (e.value.$1().isNotEmpty) e.key: e.value.$1(),
-      },
-      'chips': {
-        for (final e in _chipFilters.entries)
-          if (e.value.$1().isNotEmpty) e.key: e.value.$1().toList(),
-      },
-      'borders': _showCellBorders,
-      'drafts': [
-        for (final d in _sheet.drafts) {'id': d.id, 'values': d.values},
-      ],
-      'draftSeq': _draftSeq,
-    };
-  }
+  String get _sessionKey => 'projects.v3.$_userId';
 
   void _applySession(Map<String, dynamic> session) {
-    final text = session['text'] is Map ? session['text'] as Map : const {};
-    final chips = session['chips'] is Map ? session['chips'] as Map : const {};
-    for (final e in _textFilters.entries) {
-      e.value.$2((text[e.key] ?? '').toString());
-    }
-    for (final e in _chipFilters.entries) {
-      final v = chips[e.key];
-      e.value.$2(v is List ? v.map((x) => x.toString()).toSet() : <String>{});
-    }
+    String name(String key) => (session[key] ?? _all).toString();
+    _department = name('department');
+    _client = name('client');
+    _show = name('show');
     _showCellBorders = session['borders'] != false;
-    _draftSeq = (session['draftSeq'] as num?)?.toInt() ?? _draftSeq;
-    final drafts = session['drafts'];
-    if (drafts is List && drafts.isNotEmpty) {
-      _sheet.addDraftRows([
-        for (final d in drafts)
-          if (d is Map && d['values'] is Map)
-            SheetRow(
-              id: d['id'].toString(),
-              isDraft: true,
-              values: Map<String, Object?>.from(d['values'] as Map),
-            ),
-      ]);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            'Restored ${_sheet.drafts.length} unsaved new row(s) from your '
-            'last session.',
-          ),
-        ),
-      );
-    }
   }
 
   void _scheduleSessionSave() {
     if (!_sessionReady || _userId.isEmpty || !mounted) return;
-    GridSessionStore.save(_sessionKey, _sessionJson());
+    GridSessionStore.save(_sessionKey, {
+      'scope': context.read<ProjectController>().scope.apiValue,
+      'department': _department,
+      'client': _client,
+      'show': _show,
+      'borders': _showCellBorders,
+    });
+  }
+
+  /// A link from another page (e.g. the Dashboard) names the client and show
+  /// by id; the grid filters by name.
+  Future<void> _applyLink(Map<String, String> query) async {
+    final clientId = query['clientId'];
+    final showId = query['showId'];
+    final department = query['department'];
+    bool given(String? v) => v != null && v.isNotEmpty;
+    if (!given(clientId) && !given(showId) && !given(department)) return;
+    final controller = context.read<ProjectController>();
+    if (given(clientId) || given(showId)) await controller.ensureLookups();
+    if (!mounted) return;
+    setState(() {
+      _department = given(department) ? titleCaseTasks(department!) : _all;
+      _client =
+          controller.clients
+              .where((c) => c.clientId == clientId)
+              .firstOrNull
+              ?.clientName ??
+          _all;
+      _show =
+          controller.shows
+              .where((s) => s.showId == showId)
+              .firstOrNull
+              ?.showName ??
+          _all;
+    });
+    _scheduleSessionSave();
   }
 
   /// While the page is kept alive in the background, a link to it with new
-  /// query parameters (e.g. from the Dashboard) switches the scope.
+  /// query parameters switches the filters.
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
@@ -571,625 +345,523 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     if (uri.path != '/projects' || _lastRouteQuery == null) return;
     if (uri.query == _lastRouteQuery) return;
     _lastRouteQuery = uri.query;
-    if (uri.query.isEmpty) return;
-    final controller = context.read<ProjectController>();
-    _applyScope(controller, uri.queryParameters).then((_) {
+    _applyLink(uri.queryParameters);
+  }
+
+  // ─── Live updates ─────────────────────────────────────────────────────────
+  void _onRemoteRowUpdate(PresenceRowUpdate update) {
+    if (!mounted) return;
+    final controller = context.read<ProjectController>()
+      ..applyRemoteRow(update.row);
+    final row = controller.rowById(update.rowId);
+    // Marks the cells that changed; [_syncSheet] then swaps the row itself.
+    if (row != null) _sheet.replaceRowValues(update.rowId, _values(row));
+  }
+
+  /// Production or another user added, removed or moved rows. Changes come in
+  /// bursts, and an open cell editor is never disturbed.
+  void _reloadSoon() {
+    _reloadTimer?.cancel();
+    _reloadTimer = Timer(const Duration(milliseconds: 1500), () {
       if (!mounted) return;
-      setState(() {});
-      _scheduleSessionSave();
+      if (_sheet.editing != null) return _reloadSoon();
+      context.read<ProjectController>().loadRows(silent: true);
     });
   }
 
-  /// Names of the filterable fields that have no column in the table.
-  static const Map<String, String> _hiddenFieldLabels = {
-    'allocationDate': 'Allocation Date',
-    'allocationEta': 'Allocation ETA',
-    'completeDate': 'Complete Date',
-    'clientEta': 'Client ETA',
-    'dueDate': 'Due Date',
-    'dailyWip': 'Daily WIP %',
-    'consumedMandays': 'Consumed Mandays',
-    'savedMandays': 'Saved Mandays',
-    'approvedVersion': 'Approved Version',
-    'approvedBy': 'Approved By',
-    'priority': 'Priority',
-    'fromRoto': 'From Roto',
-    'fromPaint': 'From Paint',
-    'fromMm': 'From MM',
-    'fromComp': 'From Comp',
+  // ─── Filters ──────────────────────────────────────────────────────────────
+  bool get _hasFilters =>
+      _client != _all ||
+      _show != _all ||
+      (_roleDepartment == null && _department != _all);
+
+  static bool _sameName(Object? a, String b) =>
+      (a ?? '').toString().trim().toLowerCase() == b.trim().toLowerCase();
+
+  bool _inDepartment(Map<String, dynamic> row) {
+    // Someone limited to one department also keeps the shots Production gave
+    // to it when a row was assigned elsewhere.
+    final own = _roleDepartment;
+    if (own != null) {
+      return gridDepartmentMatches('${row['department'] ?? ''}', own) ||
+          gridDepartmentMatches('${row['tasks'] ?? ''}', own);
+    }
+    return _department == _all ||
+        gridDepartmentMatches('${row['department'] ?? ''}', _department);
+  }
+
+  List<Map<String, dynamic>> _filteredRows(ProjectController controller) => [
+    for (final row in controller.rows)
+      if (_inDepartment(row) &&
+          (_client == _all || _sameName(row['client'], _client)) &&
+          (_show == _all || _sameName(row['show'], _show)))
+        row,
+  ];
+
+  void _setFilters({String? department, String? client, String? show}) {
+    setState(() {
+      _department = department ?? _department;
+      if (client != null && client != _client) {
+        _client = client;
+        _show = _all; // shows belong to a client
+      }
+      _show = show ?? _show;
+    });
+    _scheduleSessionSave();
+  }
+
+  void _clearFilters() =>
+      _setFilters(department: _all, client: _all, show: _all);
+
+  /// Distinct names in [rows], with "All" first. [selected] stays listed even
+  /// when no row has it any more.
+  static List<String> _names(
+    Iterable<Map<String, dynamic>> rows,
+    String key,
+    String selected,
+  ) {
+    final seen = <String, String>{};
+    for (final value in [
+      for (final row in rows) (row[key] ?? '').toString().trim(),
+      if (selected != _all) selected,
+    ]) {
+      if (value.isNotEmpty) seen.putIfAbsent(value.toLowerCase(), () => value);
+    }
+    final names = seen.values.toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+    return [_all, ...names];
+  }
+
+  // ─── Grid rows & columns ──────────────────────────────────────────────────
+  static const Set<String> _integerKeys = {'sNo', 'frames'};
+  static const Set<String> _dateKeys = {
+    'startingDate',
+    'completeDate',
+    'uploadedOn',
   };
 
-  /// Filters-dialog filters and the scope as removable chips.
-  List<ActiveFilter> _activeFilterChips(ProjectController controller) {
-    const all = ProjectController.allOption;
-    String label(String key) =>
-        _sheet.column(key)?.label ?? _hiddenFieldLabels[key] ?? key;
-    void update(VoidCallback change) {
-      setState(change);
-      _scheduleSessionSave();
+  /// The columns, in the order of the "Projects Table" layout. Everything up
+  /// to Frames is live from Production and read-only here.
+  static const List<(String key, String label)> _columnLabels = [
+    ('sNo', 'S.No'),
+    ('coordinator', 'Coordinator'),
+    ('client', 'Client'),
+    ('show', 'Show'),
+    ('shotCode', 'Shot ID'),
+    ('frames', 'Frames'),
+    ('artistName', 'Artist Name'),
+    ('levelOfShot', 'Level of Shot'),
+    ('startingDate', 'Starting Date'),
+    ('completeDate', 'Complete Date'),
+    ('mandays', 'Mandays'),
+    ('comments', 'Comments'),
+    ('complexity', 'Complexity'),
+    ('department', 'Department'),
+    ('support', 'Support'),
+    ('status', 'Status'),
+    ('uploadedOn', 'Uploaded on'),
+  ];
+
+  static Object? _cell(String key, Object? raw) {
+    if (SheetValues.isBlank(raw)) return null;
+    if (_integerKeys.contains(key)) {
+      return SheetValues.asNum(raw)?.toInt() ?? raw.toString();
     }
-
-    final client = controller.clients
-        .where((c) => c.clientId == controller.selectedClientId)
-        .firstOrNull;
-    final show = controller.shows
-        .where((s) => s.showId == controller.selectedShowId)
-        .firstOrNull;
-    return [
-      if (_isBroadAccess &&
-          controller.selectedDepartment != null &&
-          controller.selectedDepartment != all)
-        ActiveFilter(
-          label: 'Department',
-          value: controller.selectedDepartment!,
-          onRemove: () {
-            controller.selectDepartment(all);
-            controller.loadShots();
-            _scheduleSessionSave();
-          },
-        ),
-      if (client != null)
-        ActiveFilter(
-          label: 'Client',
-          value: client.clientName,
-          onRemove: () => controller.selectClient(all).then((_) => _scheduleSessionSave()),
-        ),
-      if (show != null)
-        ActiveFilter(
-          label: 'Show',
-          value: show.showName,
-          onRemove: () => controller.selectShow(all).then((_) => _scheduleSessionSave()),
-        ),
-      for (final e in _chipFilters.entries)
-        if (e.value.$1().isNotEmpty)
-          ActiveFilter(
-            label: label(e.key),
-            value: e.value.$1().join(', '),
-            onRemove: () => update(() => e.value.$2(<String>{})),
-          ),
-      for (final e in _textFilters.entries)
-        if (e.value.$1().trim().isNotEmpty)
-          ActiveFilter(
-            label: label(e.key),
-            value: '“${e.value.$1()}”',
-            onRemove: () => update(() => e.value.$2('')),
-          ),
-    ];
-  }
-
-  void _clearAllFilters(ProjectController controller) {
-    const all = ProjectController.allOption;
-    setState(() {
-      for (final f in _textFilters.values) {
-        f.$2('');
-      }
-      for (final f in _chipFilters.values) {
-        f.$2(<String>{});
-      }
-    });
-    if (_isBroadAccess) controller.selectDepartment(all);
-    controller.selectClient(all).then((_) => _scheduleSessionSave());
-  }
-
-  // ─── Spreadsheet grid ─────────────────────────────────────────────────────
-  static const String _gridId = 'projects';
-
-  static String? _iso(DateTime? d) => d == null ? null : SheetValues.isoDate(d);
-
-  static String? _text(String? s) {
-    final t = s?.trim() ?? '';
-    return t.isEmpty || t == '-' || t == '—' ? null : t;
-  }
-
-  /// One shot as a grid row. Keys match the grid columns (and the field
-  /// names the backend writes to the cell change history).
-  SheetRow _shotRow(ShotModel s, int sno) => SheetRow(
-    id: s.shotId,
-    data: s,
-    values: {
-      'sno': sno,
-      'shotId': s.shotCode,
-      'priority': _text(s.priority),
-      'coordinator': _text(s.coordinator),
-      'clientName': _text(s.clientName),
-      'showName': _text(s.showName),
-      'startFrame': s.frameIn,
-      'endFrame': s.frameOut,
-      'totalFrames': s.totalFrames > 0
-          ? s.totalFrames
-          : (s.frameOut - s.frameIn + 1),
-      'artistName': _text(s.artistName),
-      'levelOfShot': _text(s.levelOfShot),
-      'allocationDate': _iso(s.allocationDate),
-      'allocationEta': _iso(s.allocationEta),
-      'startingDate': _iso(s.startingDate),
-      'completeDate': _iso(s.completeDate),
-      'clientEta': _iso(s.clientEta),
-      'dueDate': _iso(s.dueDate),
-      'dailyWip': s.dailyWip,
-      'mandays': s.mandays,
-      'consumedMandays': s.consumedMandays,
-      'savedMandays': s.savedMandays,
-      'approvedVersion': _text(s.approvedVersion),
-      'approvedBy': _text(s.approvedBy),
-      'comments': _text(s.comments),
-      'complexity': _text(s.complexity),
-      'department': _text(s.department),
-      'fromRoto': _text(s.fromRoto),
-      'fromPaint': _text(s.fromPaint),
-      'fromMm': _text(s.fromMm),
-      'fromComp': _text(s.fromComp),
-      'status': _text(s.status),
-      'internalStatus': _text(s.internalStatus),
-      'uploadedOn': _iso(s.uploadedOn),
-    },
-  );
-
-  /// New rows (paste / fill past the last row) start in the filtered show
-  /// and department; saved with "Save new rows".
-  SheetRow? _newDraftRow() {
-    if (!_canCreateShot || _isArtist) return null;
-    final controller = context.read<ProjectController>();
-    String? specific(String? v) =>
-        v == null || v == ProjectController.allOption ? null : v;
-    final showId = specific(controller.selectedShowId);
-    final show = controller.shows.where((s) => s.showId == showId).firstOrNull;
-    return SheetRow(
-      id: 'draft-${++_draftSeq}',
-      isDraft: true,
-      values: {
-        'showName': show?.showName,
-        'department':
-            specific(controller.selectedDepartment) ?? _roleDepartment,
-        'status': 'Awaiting Approval',
-      },
-    );
-  }
-
-  List<String> _distinct(ProjectController controller, String? Function(ShotModel) pick) {
-    final seen = <String>{};
-    final out = <String>[];
-    for (final s in controller.shots) {
-      final v = pick(s)?.trim() ?? '';
-      if (v.isNotEmpty && seen.add(v.toLowerCase())) out.add(v);
+    if (key == 'mandays') return SheetValues.asNum(raw)?.toDouble();
+    if (_dateKeys.contains(key)) {
+      final date = SheetValues.asDate(raw);
+      return date == null ? raw.toString() : SheetValues.isoDate(date);
     }
-    return out..sort();
+    return raw.toString().trim();
   }
 
-  List<SheetColumn> _sheetColumns(ProjectController controller) {
-    const artist = {AppConstants.roleArtist};
-    SheetColumn date(String key, String label) => SheetColumn(
-      key: key,
-      label: label,
-      type: SheetColumnType.date,
-      width: 118,
+  static Map<String, Object?> _values(Map<String, dynamic> row) => {
+    for (final (key, _) in _columnLabels) key: _cell(key, row[key]),
+  };
+
+  static Map<String, dynamic>? _dataOf(SheetRow row) =>
+      row.data is Map<String, dynamic>
+      ? row.data as Map<String, dynamic>
+      : null;
+
+  static String? _packageKeyOf(SheetRow row) =>
+      _dataOf(row)?['packageId']?.toString();
+
+  static String _plural(int n, String noun) => '$n $noun${n == 1 ? '' : 's'}';
+
+  /// Distinct shots and total man-days of [rows].
+  static ({int shots, double mandays}) _totals(Iterable<SheetRow> rows) {
+    final shots = <Object?>{};
+    var mandays = 0.0;
+    for (final row in rows) {
+      shots.add(_dataOf(row)?['pmRowId']);
+      mandays += SheetValues.asNum(row.values['mandays']) ?? 0;
+    }
+    return (shots: shots.length, mandays: mandays);
+  }
+
+  SheetGroupLabel _packageLabel(String key, List<SheetRow> rows) {
+    final first = rows.isEmpty ? null : _dataOf(rows.first);
+    final name = (first?['packageName'] ?? first?['show'] ?? '').toString();
+    final client = (first?['client'] ?? '').toString();
+    final received = SheetValues.asDate(first?['packageReceivedDate']);
+    final totals = _totals(rows);
+    return SheetGroupLabel(
+      title: name.isEmpty ? 'Package $key' : name,
+      subtitle: [
+        if (client.isNotEmpty) client,
+        if (received != null) 'Received ${displayDate(received)}',
+        _plural(totals.shots, 'shot'),
+        if (rows.length > totals.shots) _plural(rows.length, 'artist row'),
+        if (totals.mandays > 0 && !_isArtist)
+          '${SheetValues.formatNumber(totals.mandays)} man-days',
+      ].join('  ·  '),
     );
-    SheetColumn integer(String key, String label) => SheetColumn(
-      key: key,
-      label: label,
-      type: SheetColumnType.integer,
-      width: 96,
+  }
+
+  /// Production's cells are dimmed; on a shot's further artist rows, which
+  /// repeat them, even more.
+  static SheetCellStyle? _productionCell(SheetRow row, Object? value) =>
+      SheetCellStyle(
+        foreground: _dataOf(row)?['isFirst'] == false
+            ? GridPalette.faint
+            : const Color(0xFFCBD5E1),
+        tooltip: 'Live from Production Management (edit it there)',
+      );
+
+  static SheetCellStyle? _mandaysCell(SheetRow row, Object? value) {
+    final data = _dataOf(row);
+    final artists = (data?['assignmentCount'] as num?)?.toInt() ?? 1;
+    if (artists < 2) return null;
+    final total = SheetValues.asNum(data?['shotMandays']) ?? 0;
+    return SheetCellStyle(
+      tooltip:
+          'Shot total: ${SheetValues.formatNumber(total)} man-days, '
+          '$artists artist rows',
     );
-    final showNames = {for (final s in controller.shows) s.showName}.toList()..sort();
-    final clientNames =
-        {for (final c in controller.clients) c.clientName}.toList()..sort();
-    // S.No … Shot ID stay in view while scrolling sideways. Pinned columns come
-    // first, so they must be the leading ones; small screens pin S.No only.
+  }
+
+  List<SheetColumn> _sheetColumns() {
+    // S.No … Shot ID stay in view while scrolling sideways; small screens pin
+    // S.No only.
     final view = WidgetsBinding.instance.platformDispatcher.views.first;
     final pinLeading = view.physicalSize.width / view.devicePixelRatio >= 1100;
-    // Fields that are not listed here (priority, allocation dates, approval,
-    // cross-department notes, …) are still stored, filterable and exported.
+    final labels = {for (final (key, label) in _columnLabels) key: label};
+    SheetColumn live(
+      String key,
+      double width, {
+      SheetColumnType type = SheetColumnType.text,
+      bool pinned = false,
+    }) => SheetColumn(
+      key: key,
+      label: labels[key]!,
+      type: type,
+      width: width,
+      editable: false,
+      pinnedByDefault: pinned,
+      styler: _productionCell,
+    );
+    SheetColumn date(String key) => SheetColumn(
+      key: key,
+      label: labels[key]!,
+      type: SheetColumnType.date,
+      width: 126,
+      bulkEditable: true,
+    );
+    SheetColumn select(
+      String key,
+      double width,
+      List<String> options, {
+      bool strict = false,
+      SheetFormatter? formatter,
+      SheetCellStyler? styler,
+    }) => SheetColumn(
+      key: key,
+      label: labels[key]!,
+      type: SheetColumnType.select,
+      width: width,
+      options: options,
+      strictOptions: strict,
+      formatter: formatter,
+      styler: styler,
+      bulkEditable: true,
+    );
+    String tasks(Object? v) => titleCaseTasks((v ?? '').toString());
     return [
-      const SheetColumn(
-        key: 'sno',
-        label: 'S.No',
-        type: SheetColumnType.integer,
-        width: 62,
-        editable: false,
-        pinnedByDefault: true,
-      ),
-      SheetColumn(
-        key: 'coordinator',
-        label: 'Coordinator',
-        type: SheetColumnType.select,
-        width: 130,
-        options: _coordinatorNames,
-        pinnedByDefault: pinLeading,
-        bulkEditable: true,
-      ),
-      // Changing the client moves the shot to the same-named show under it.
-      SheetColumn(
-        key: 'clientName',
-        label: 'Client',
-        type: SheetColumnType.select,
-        width: 120,
-        options: clientNames,
-        strictOptions: clientNames.isNotEmpty,
-        pinnedByDefault: pinLeading,
-        bulkEditable: true,
-      ),
-      SheetColumn(
-        key: 'showName',
-        label: 'Show',
-        type: SheetColumnType.select,
-        width: 140,
-        options: showNames,
-        strictOptions: showNames.isNotEmpty,
-        pinnedByDefault: pinLeading,
-      ),
-      SheetColumn(
-        key: 'shotId',
-        label: 'Shot ID',
-        width: 150,
-        required: true,
-        pinnedByDefault: pinLeading,
-      ),
-      integer('startFrame', 'Start Frame'),
-      integer('endFrame', 'End Frame'),
-      integer('totalFrames', 'Total Frames'),
-      SheetColumn(
-        key: 'artistName',
-        label: 'Artist Name',
-        type: SheetColumnType.select,
-        width: 130,
-        options: _artistNames,
-        // The backend only accepts existing artists.
-        strictOptions: _artistNames.isNotEmpty,
-        bulkEditable: true,
-      ),
-      SheetColumn(
-        key: 'levelOfShot',
-        label: 'Level of Shot',
-        type: SheetColumnType.select,
-        width: 110,
-        options: _distinct(controller, (s) => s.levelOfShot),
-        bulkEditable: true,
-      ),
-      date('startingDate', 'Starting Date'),
+      live('sNo', 62, type: SheetColumnType.integer, pinned: true),
+      live('coordinator', 130, pinned: pinLeading),
+      live('client', 110, pinned: pinLeading),
+      live('show', 130, pinned: pinLeading),
+      live('shotCode', 150, pinned: pinLeading),
+      live('frames', 84, type: SheetColumnType.integer),
+      select('artistName', 140, _artistNames),
+      select('levelOfShot', 124, _levelOptions),
+      date('startingDate'),
+      date('completeDate'),
       // Bidding man-days: hidden for Artists by default.
       const SheetColumn(
         key: 'mandays',
         label: 'Mandays',
         type: SheetColumnType.decimal,
-        width: 120,
-        hiddenForRoles: artist,
+        width: 100,
+        hiddenForRoles: {AppConstants.roleArtist},
+        styler: _mandaysCell,
+        bulkEditable: true,
       ),
       const SheetColumn(key: 'comments', label: 'Comments', width: 200),
-      const SheetColumn(
-        key: 'complexity',
-        label: 'Complexity',
-        type: SheetColumnType.select,
-        width: 110,
-        options: ['Low', 'Medium', 'High', 'Critical'],
-        strictOptions: true,
-        bulkEditable: true,
-      ),
-      SheetColumn(
-        key: 'department',
-        label: 'Department',
-        type: SheetColumnType.select,
-        width: 110,
-        // Multi-department shots ("ROTO,PAINT") stay free text.
-        options: controller.departments,
-        bulkEditable: true,
-      ),
-      SheetColumn(
-        key: 'status',
-        label: 'Client Status',
-        type: SheetColumnType.select,
-        width: 170,
-        options: AppConstants.shotStatuses,
-        strictOptions: true,
+      select('complexity', 110, _complexityOptions, strict: true),
+      select('department', 120, _departmentNames, formatter: tasks),
+      select('support', 110, _supportOptions, formatter: tasks),
+      select(
+        'status',
+        120,
+        _statusOptions,
         styler: SheetStatusStyles.statusPill,
-        bulkEditable: true,
       ),
-      // The studio's own status: never changes the Client Status.
-      SheetColumn(
-        key: 'internalStatus',
-        label: 'Internal Status',
-        type: SheetColumnType.select,
-        width: 170,
-        options: {
-          ...AppConstants.shotStatuses,
-          ..._distinct(controller, (s) => s.internalStatus),
-        }.toList(),
-        styler: SheetStatusStyles.statusPill,
-        bulkEditable: true,
-      ),
-      date('uploadedOn', 'Uploaded on'),
+      date('uploadedOn'),
     ];
   }
 
-  /// The show id for a Show name, preferring a show of the row's client.
-  String? _showIdFor(Object? name, SheetRow row, ProjectController controller) {
-    final text = (name ?? '').toString().trim();
-    if (text.isEmpty) return null;
-    final shot = row.data is ShotModel ? row.data as ShotModel : null;
-    final matches = controller.shows.where((s) => s.showName == text).toList();
-    if (matches.isEmpty) return null;
-    return (matches.where((s) => s.clientId == shot?.clientId).firstOrNull ??
-            matches.first)
-        .showId;
-  }
+  static List<String> get _departmentNames => [
+    for (final d in AppConstants.pipelineDepartments) titleCaseTasks(d),
+  ];
 
-  /// A grid cell as the `PUT /projects/shots/<id>` body expects it, or null
-  /// when it can't be mapped (unknown show).
-  Map<String, dynamic>? _apiUpdate(
-    String key,
-    Object? value,
-    SheetRow row,
-    ProjectController controller,
-  ) {
-    final text = value == null
-        ? ''
-        : (value is num ? SheetValues.formatNumber(value) : value.toString());
-    switch (key) {
-      case 'shotId':
-        return {'shotCode': text};
-      case 'startFrame':
-        return {'frameIn': text};
-      case 'endFrame':
-        return {'frameOut': text};
-      case 'showName':
-        final id = _showIdFor(text, row, controller);
-        return id == null ? null : {'showId': id};
-      case 'clientName':
-        final client = controller.clients
-            .where((c) => c.clientName.trim() == text.trim())
-            .firstOrNull;
-        return client == null ? null : {'clientId': client.clientId};
-      default:
-        return {key: text};
-    }
-  }
-
-  /// Saves every committed grid change, one request per row (a few rows in
-  /// parallel). Cells the backend refuses come back as failures and the
-  /// grid reverts them.
-  Future<SheetCommitResult> _onSheetCommit(SheetChangeBatch batch) async {
-    final controller = context.read<ProjectController>();
-    final byRow = <String, List<SheetCellChange>>{};
-    for (final c in batch.changes) {
-      if (c.rowId.startsWith('draft-')) continue; // saved by "Save new rows"
-      byRow.putIfAbsent(c.rowId, () => []).add(c);
-    }
-    final failures = <SheetCommitFailure>[];
-    // Shot id -> previous Client Status, for shots that leave the listing.
-    final left = <String, String>{};
-    final entries = byRow.entries.toList();
-    const parallel = 6;
-    for (var i = 0; i < entries.length; i += parallel) {
-      await Future.wait(
-        entries.skip(i).take(parallel).map((entry) async {
-          final row = _sheet.rowById(entry.key);
-          if (row == null) return;
-          final body = <String, dynamic>{
-            '_source': batch.source.name,
-            '_batchId': batch.id,
-          };
-          final sent = <SheetCellChange>[];
-          for (final c in entry.value) {
-            final update = _apiUpdate(c.key, c.newValue, row, controller);
-            if (update == null) {
-              failures.add(
-                SheetCommitFailure(c.rowId, c.key, 'Unknown ${c.key}: ${c.newValue}'),
-              );
-              continue;
-            }
-            body.addAll(update);
-            sent.add(c);
-          }
-          if (sent.isEmpty) return;
-          final error = await controller.updateShot(entry.key, body);
-          if (error != null) {
-            failures.addAll(
-              sent.map((c) => SheetCommitFailure(c.rowId, c.key, error)),
-            );
-          } else {
-            for (final c in sent) {
-              if (c.key == 'status' &&
-                  !AppConstants.isProjectListingStatus(c.newValue?.toString())) {
-                left[c.rowId] = (c.oldValue ?? '').toString();
-              }
-            }
-          }
-        }),
-      );
-    }
-    if (left.isNotEmpty) _announceLeftListing(controller, left);
-    return SheetCommitResult(failures);
-  }
-
-  /// The rows are gone from the grid, so its own undo can't reach them.
-  void _announceLeftListing(
-    ProjectController controller,
-    Map<String, String> previousStatus,
-  ) {
-    if (!mounted) return;
-    final messenger = ScaffoldMessenger.of(context);
-    messenger.showSnackBar(
-      SnackBar(
-        content: Text(
-          '${previousStatus.length} shot(s) saved and moved out of Projects, '
-          'which lists only WIP and Awaiting Approval.',
-        ),
-        action: SnackBarAction(
-          label: 'Undo',
-          onPressed: () async {
-            final errors = <String>[];
-            for (final e in previousStatus.entries) {
-              final error = await controller.updateShot(e.key, {
-                'status': e.value,
-              });
-              if (error != null) errors.add(error);
-            }
-            await controller.loadShots();
-            if (errors.isNotEmpty && messenger.mounted) {
-              messenger.showSnackBar(
-                SnackBar(content: Text('Undo failed: ${errors.first}')),
-              );
-            }
-          },
-        ),
-      ),
-    );
-  }
-
-  /// Creates the new rows added by paste/fill. Each needs a Shot ID, a Show
-  /// and a Department.
-  Future<void> _saveDraftShots(ProjectController controller) async {
-    final drafts = _sheet.drafts;
-    if (drafts.isEmpty || _isSavingDrafts) return;
-    setState(() => _isSavingDrafts = true);
-    final service = ProjectService();
-    var created = 0;
-    final problems = <String>[];
-    final done = <String>[];
-    for (var i = 0; i < drafts.length; i++) {
-      final row = drafts[i];
-      final v = row.values;
-      if (v.entries
-          .where((e) => e.key != 'status' && e.key != 'department' && e.key != 'showName')
-          .every((e) => SheetValues.isBlank(e.value))) {
-        done.add(row.id); // nothing typed: drop it
-        continue;
-      }
-      final showId = _showIdFor(v['showName'], row, controller);
-      final code = (v['shotId'] ?? '').toString().trim();
-      final dept = (v['department'] ?? '').toString().trim();
-      if (code.isEmpty || showId == null || dept.isEmpty) {
-        problems.add('New row ${i + 1} needs a Shot ID, Show and Department');
-        continue;
-      }
-      final body = <String, dynamic>{};
-      for (final entry in v.entries) {
-        if (const {'sno', 'clientName', 'showName', 'shotId', 'department', 'artistName'}
-            .contains(entry.key)) {
-          continue;
-        }
-        if (SheetValues.isBlank(entry.value)) continue;
-        body.addAll(_apiUpdate(entry.key, entry.value, row, controller) ?? const {});
-      }
-      body.addAll({'showId': showId, 'department': dept, 'shotCode': code});
-      try {
-        await service.createShot(body);
-        created++;
-        done.add(row.id);
-      } on ApiException catch (e) {
-        problems.add('New row ${i + 1}: ${e.message}');
-      } catch (e) {
-        problems.add('New row ${i + 1}: $e');
-      }
-    }
-    if (done.isNotEmpty) _sheet.removeRows(done);
-    if (!mounted) return;
-    setState(() => _isSavingDrafts = false);
-    if (created > 0) await controller.loadShots();
-    if (!mounted) return;
-    final parts = [
-      if (created > 0) 'Created $created shot(s)',
-      ...problems.take(3),
-    ];
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(parts.isEmpty ? 'Nothing to save.' : parts.join(' · ')),
-      ),
-    );
-  }
-
-  /// Pushes the filtered rows / option lists into the grid after this frame
-  /// (the grid can't be told to rebuild while the screen is building).
-  void _scheduleSheetSync(ProjectController controller) {
-    if (_sheetSyncScheduled) return;
+  /// Pushes the filtered rows into the grid after this frame (the grid can't
+  /// be told to rebuild while the screen is building).
+  void _syncSheet(ProjectController controller) {
+    final signature = [
+      controller.rowsRevision,
+      _roleDepartment ?? _department,
+      _client,
+      _show,
+      _artistNames.length,
+    ].join('|');
+    if (signature == _sheetSignature || _sheetSyncScheduled) return;
     _sheetSyncScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _sheetSyncScheduled = false;
       if (!mounted) return;
-      final columnsSignature = [
-        controller.shows.length,
-        controller.clients.length,
-        controller.departments.length,
-        _artistNames.length,
-        _coordinatorNames.length,
-        controller.shotsRevision,
-      ].join('|');
-      if (columnsSignature != _sheetColumnsSignature) {
-        _sheetColumnsSignature = columnsSignature;
-        _sheet.setColumns(_sheetColumns(controller));
+      _sheetSignature = signature;
+      if (_artistNamesShown != _artistNames.length) {
+        _artistNamesShown = _artistNames.length;
+        _sheet.setColumns(_sheetColumns());
       }
+      final shots = <Object?>{};
       _sheet.setRows([
-        for (final map in _pendingSheetRows)
-          _shotRow(map['shot'] as ShotModel, (map['sno'] as int?) ?? 0),
+        for (final row in _filteredRows(controller))
+          SheetRow(
+            id: row['rowId'].toString(),
+            values: _values(row),
+            data: {...row, 'isFirst': shots.add(row['pmRowId'])},
+          ),
       ]);
+      final added = _newRowId;
+      if (added != null) _selectArtistCell(added);
+      // Filters may have changed again since this frame was built.
+      if (mounted) setState(() {});
     });
   }
 
-  void _onRemoteRowsChanged(String byName) {
+  // ─── Saving ───────────────────────────────────────────────────────────────
+  /// One request per action, however many cells it changed. Cells the backend
+  /// refuses come back as failures and the grid reverts them.
+  Future<SheetCommitResult> _onSheetCommit(SheetChangeBatch batch) async {
+    final refused = await context.read<ProjectController>().saveCells(
+      [
+        for (final c in batch.changes)
+          (rowId: c.rowId, field: c.key, value: c.newValue),
+      ],
+      source: batch.source.name,
+      batchId: batch.id,
+    );
+    return SheetCommitResult([
+      for (final c in batch.changes)
+        if (refused[ProjectController.cellKey(c.rowId, c.key)] case final why?)
+          SheetCommitFailure(c.rowId, c.key, why),
+    ]);
+  }
+
+  void _message(String text) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('$byName added or removed shots.'),
-        action: SnackBarAction(
-          label: 'Reload',
-          onPressed: () => context.read<ProjectController>().loadShots(),
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  String _shotName(SheetRow row) =>
+      (row.values['shotCode'] ?? 'this shot').toString();
+
+  bool _isOnlyRow(SheetRow row) =>
+      ((_dataOf(row)?['assignmentCount'] as num?)?.toInt() ?? 1) < 2;
+
+  /// The row the toolbar's "Add artist" works on.
+  SheetRow? get _focusedRow {
+    final cell = _sheet.focusCell;
+    return cell == null ? null : _sheet.rowAt(cell.row);
+  }
+
+  /// A new row for the same shot directly below [row]. Its Production fields
+  /// follow the shot; level, complexity, department and support are copied.
+  Future<void> _addArtist(SheetRow row) async {
+    if (_isChangingRows) return;
+    setState(() => _isChangingRows = true);
+    final result = await context.read<ProjectController>().duplicateRow(row.id);
+    if (!mounted) return;
+    setState(() => _isChangingRows = false);
+    final id = result.rowId;
+    if (id == null) return _message('Artist not added: ${result.error}');
+    _message('Added a row for another artist on ${_shotName(row)}.');
+    _selectArtistCell(id);
+  }
+
+  /// Goes to a new row's Artist Name; the rows reach the grid after a frame.
+  void _selectArtistCell(String rowId) {
+    final r = _sheet.viewIndexOf(rowId);
+    final c = _sheet.columnIndexOf('artistName');
+    if (r >= 0 && c >= 0) {
+      _newRowId = null;
+      _sheet.selectCell(CellRef(r, c));
+    } else {
+      _newRowId = rowId;
+    }
+  }
+
+  Future<bool> _confirm(String title, String message, String action) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(title),
+          content: SizedBox(width: 420, child: Text(message)),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: GridPalette.danger,
+              ),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: Text(action),
+            ),
+          ],
         ),
-      ),
+      ) ??
+      false;
+
+  Future<void> _deleteRows(List<String> ids) async {
+    if (ids.isEmpty || !_deleteEnabled || _isChangingRows) return;
+    final ok = await _confirm(
+      'Delete ${_plural(ids.length, 'artist row')}?',
+      'The shot stays in Production Management. Every shot keeps at least one '
+          'row here, so a shot’s only row is skipped. This cannot be undone.',
+      'Delete',
+    );
+    if (!ok || !mounted) return;
+    await _changeRows(
+      context.read<ProjectController>().deleteRows(ids),
+      'Deleted',
     );
   }
 
+  Future<void> _clearRows(List<String> ids) async {
+    if (ids.isEmpty || _isChangingRows) return;
+    final ok = await _confirm(
+      'Clear ${_plural(ids.length, 'assignment')}?',
+      'Blanks Artist Name through Uploaded on and keeps the row. The '
+          'Production columns are not touched.',
+      'Clear',
+    );
+    if (!ok || !mounted) return;
+    await _changeRows(
+      context.read<ProjectController>().clearRows(ids),
+      'Cleared',
+    );
+  }
+
+  Future<void> _changeRows(
+    Future<({int done, List<String> errors})> request,
+    String verb,
+  ) async {
+    setState(() => _isChangingRows = true);
+    final result = await request;
+    if (!mounted) return;
+    setState(() => _isChangingRows = false);
+    _sheet.clearChecked();
+    final skipped = result.errors.length;
+    _message(
+      [
+        if (result.done > 0) '$verb ${_plural(result.done, 'row')}',
+        if (skipped > 0)
+          '${result.done > 0 ? '$skipped skipped' : 'Nothing changed'}: '
+              '${result.errors.first}',
+        if (result.done == 0 && skipped == 0) 'Nothing changed',
+      ].join(' · '),
+    );
+  }
+
+  List<SheetRowAction> _rowActions(SheetRow row, SheetColumn column) {
+    if (_isArtist) return const [];
+    return [
+      SheetRowAction(
+        label: 'Add artist (duplicate row)',
+        icon: Icons.person_add_alt_outlined,
+        enabled: !_isChangingRows,
+        onSelected: () => _addArtist(row),
+      ),
+      SheetRowAction(
+        label: 'Clear assignment…',
+        icon: Icons.cleaning_services_outlined,
+        enabled: !_isChangingRows,
+        onSelected: () => _clearRows([row.id]),
+      ),
+      if (_deleteEnabled)
+        SheetRowAction(
+          label: _isOnlyRow(row)
+              ? 'Delete row (the shot’s only row)'
+              : 'Delete row…',
+          icon: Icons.delete_outline,
+          danger: !_isOnlyRow(row),
+          enabled: !_isChangingRows && !_isOnlyRow(row),
+          onSelected: () => _deleteRows([row.id]),
+        ),
+    ];
+  }
+
+  // ─── Page ─────────────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
     final controller = context.watch<ProjectController>();
-
+    _syncSheet(controller);
     return GridPageTheme(
       child: Scaffold(
         backgroundColor: Colors.transparent,
         body: Stack(
           children: [
-            LayoutBuilder(
-              builder: (context, constraints) {
-                // Header numbers and toolbar counts follow every grid change
-                // and the people online.
-                final content = ListenableBuilder(
-                  listenable: Listenable.merge([_sheet, ?_presence]),
-                  builder: (context, _) => Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      const SizedBox(height: 4),
-                      GridPageHeader(
-                        title: widget.moduleLabel,
-                        icon: Icons.movie_filter_outlined,
-                        subtitle: controller.isLoading && controller.clients.isEmpty
-                            ? 'Loading…'
-                            : _scopeLabel(controller),
-                        stats: controller.clients.isEmpty
-                            ? const []
-                            : _headerStats(controller),
-                      ),
-                      const SizedBox(height: 14),
-                      _importActions(context, controller),
-                      ActiveFilterBar(
-                        filters: _activeFilterChips(controller),
-                        onClearAll: () => _clearAllFilters(controller),
-                        onEdit: () => _showFilterDialog(context, controller),
-                      ),
-                      const SizedBox(height: 12),
-                      Expanded(child: _shots(context, controller)),
-                    ],
+            // Header numbers and toolbar counts follow every grid change and
+            // the people online.
+            ListenableBuilder(
+              listenable: Listenable.merge([_sheet, ?_presence]),
+              builder: (context, _) => GridPageBody(
+                chrome: [
+                  const SizedBox(height: 4),
+                  GridPageHeader(
+                    title: widget.moduleLabel,
+                    icon: Icons.movie_filter_outlined,
+                    subtitle: controller.scope == ProjectScope.active
+                        ? 'Live from Production Management · Client Status '
+                              'WIP and Awaiting Approval'
+                        : 'Live from Production Management · all shots',
+                    stats: controller.rows.isEmpty
+                        ? const []
+                        : _headerStats(controller),
                   ),
-                );
-                // The grid fills the page; on very short windows the page
-                // scrolls and the grid keeps a usable height.
-                if (constraints.maxHeight >= 560) {
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 16),
-                    child: content,
-                  );
-                }
-                return SingleChildScrollView(
-                  child: SizedBox(height: 700, child: content),
-                );
-              },
+                  const SizedBox(height: 14),
+                  _toolbar(controller),
+                  const SizedBox(height: 10),
+                  _summaryStrip(controller),
+                  const SizedBox(height: 12),
+                ],
+                grid: _grid(controller),
+              ),
             ),
             if (_isImporting)
               Positioned.fill(
@@ -1197,7 +869,10 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                   color: Colors.black54,
                   child: Center(
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 22),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 28,
+                        vertical: 22,
+                      ),
                       decoration: BoxDecoration(
                         color: GridPalette.surfaceRaised,
                         borderRadius: BorderRadius.circular(14),
@@ -1206,11 +881,16 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                       child: const Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          CircularProgressIndicator(color: AppColors.brandGreen),
+                          CircularProgressIndicator(
+                            color: AppColors.brandGreen,
+                          ),
                           SizedBox(height: 14),
                           Text(
                             'Importing data…',
-                            style: TextStyle(color: GridPalette.text, fontWeight: FontWeight.w600),
+                            style: TextStyle(
+                              color: GridPalette.text,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
                         ],
                       ),
@@ -1224,36 +904,34 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     );
   }
 
-  /// Live numbers for the page header.
+  /// Live numbers for the page header, one count per shot.
   List<GridStat> _headerStats(ProjectController controller) {
-    final shots = controller.shots;
-    final drafts = _sheet.drafts.length;
-    final visible = _sheet.rowCount - drafts;
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final seen = <Object?>{};
     var wip = 0;
     var awaiting = 0;
     var overdue = 0;
     var unassigned = 0;
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    for (final s in shots) {
-      final status = s.status.trim().toLowerCase();
-      if (status == 'wip' || status.contains('progress')) wip++;
-      if (status.contains('approval')) awaiting++;
-      if ((s.artistName ?? '').trim().isEmpty) unassigned++;
-      final due = s.clientEta ?? s.dueDate;
-      if (due != null &&
-          !SheetStatusStyles.isClosed(s.status) &&
-          DateTime(due.year, due.month, due.day).isBefore(today)) {
+    for (final row in _filteredRows(controller)) {
+      if (SheetValues.isBlank(row['artistName'])) unassigned++;
+      if (!seen.add(row['pmRowId'])) continue;
+      final status = (row['clientStatus'] ?? '').toString().toLowerCase();
+      final notes = (row['reviewNotes'] ?? '').toString().toLowerCase();
+      if (status.contains('approval') || notes.contains('waiting')) {
+        awaiting++;
+      } else if (status.trim() == 'wip') {
+        wip++;
+      }
+      final eta = SheetValues.asDate(row['eta']);
+      if (eta != null &&
+          !SheetStatusStyles.isClosed(status) &&
+          DateTime(eta.year, eta.month, eta.day).isBefore(today)) {
         overdue++;
       }
     }
     final others = _presence?.others.map((u) => u.userId).toSet().length ?? 0;
     return [
-      GridStat(
-        label: visible == shots.length ? 'shots' : 'of ${shots.length} shown',
-        value: '${visible == shots.length ? shots.length : visible}',
-        icon: Icons.movie_outlined,
-      ),
       GridStat(
         label: 'WIP',
         value: '$wip',
@@ -1272,24 +950,15 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
         color: overdue > 0 ? GridPalette.danger : GridPalette.muted,
         icon: Icons.schedule,
         highlight: overdue > 0,
-        tooltip: 'Client ETA (or due date) has passed and the shot is open',
+        tooltip: 'The Production ETA has passed and the shot is open',
       ),
       GridStat(
         label: 'unassigned',
         value: '$unassigned',
         color: unassigned > 0 ? GridPalette.warning : GridPalette.muted,
         icon: Icons.person_off_outlined,
-        tooltip: 'Shots with no artist',
+        tooltip: 'Rows with no artist',
       ),
-      if (drafts > 0)
-        GridStat(
-          label: 'new rows unsaved',
-          value: '$drafts',
-          color: GridPalette.warning,
-          icon: Icons.fiber_new_outlined,
-          highlight: true,
-          tooltip: 'Use “Save new rows” in the grid toolbar',
-        ),
       if (others > 0)
         GridStat(
           label: others == 1 ? 'other user here' : 'other users here',
@@ -1300,108 +969,161 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     ];
   }
 
-  String _scopeLabel(ProjectController controller) {
-    const all = ProjectController.allOption;
-    final dept = controller.selectedDepartment;
-    final client = controller.clients
-        .where((c) => c.clientId == controller.selectedClientId)
-        .firstOrNull;
-    final show = controller.shows
-        .where((s) => s.showId == controller.selectedShowId)
-        .firstOrNull;
-    return [
-      dept == null || dept == all ? 'All departments' : dept,
-      client?.clientName ?? 'All clients',
-      show?.showName ?? 'All shows',
-    ].join('  ·  ');
+  /// Department, Client, Show, Total Shots and Total Mandays. The first three
+  /// are the grid's filters; the totals count the rows that pass them and the
+  /// column filters.
+  Widget _summaryStrip(ProjectController controller) {
+    final own = _roleDepartment;
+    final totals = _totals(_sheet.filteredRows);
+    Widget filter(
+      String label,
+      String value,
+      List<String> options,
+      ValueChanged<String> onChanged,
+    ) => _SummaryCell(
+      label: label,
+      width: 176,
+      child: CustomDropdown<String>(
+        labelText: label,
+        compact: true,
+        value: options.firstWhere(
+          (o) => _sameName(o, value),
+          orElse: () => value,
+        ),
+        items: [
+          ...options,
+          if (!options.any((o) => _sameName(o, value))) value,
+        ],
+        itemToString: (v) => v,
+        onChanged: options.length < 2 ? null : (v) => onChanged(v ?? _all),
+      ),
+    );
+    final departments = {
+      for (final name in [
+        ..._departmentNames,
+        for (final row in controller.rows)
+          ...('${row['department'] ?? ''}').split(RegExp('[,/&+]')),
+      ])
+        if (name.trim().isNotEmpty)
+          name.trim().toLowerCase(): titleCaseTasks(name),
+    }.values.toList();
+    final clientRows = controller.rows.where(
+      (r) => _client == _all || _sameName(r['client'], _client),
+    );
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: GridPalette.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: GridPalette.border),
+      ),
+      child: Wrap(
+        spacing: 18,
+        runSpacing: 10,
+        children: [
+          filter(
+            'DEPARTMENT',
+            own == null ? _department : titleCaseTasks(own),
+            own == null ? [_all, ...departments] : [titleCaseTasks(own)],
+            (v) => _setFilters(department: v),
+          ),
+          filter(
+            'CLIENT',
+            _client,
+            _names(controller.rows, 'client', _client),
+            (v) => _setFilters(client: v),
+          ),
+          filter(
+            'SHOW',
+            _show,
+            _names(clientRows, 'show', _show),
+            (v) => _setFilters(show: v),
+          ),
+          _SummaryCell(
+            label: 'TOTAL SHOTS',
+            child: _SummaryNumber('${totals.shots}'),
+          ),
+          if (!_isArtist)
+            _SummaryCell(
+              label: 'TOTAL MANDAYS',
+              child: _SummaryNumber(SheetValues.formatNumber(totals.mandays)),
+            ),
+          if (_hasFilters)
+            GridButton(
+              icon: Icons.filter_alt_off_outlined,
+              label: 'Clear filters',
+              onPressed: _clearFilters,
+            ),
+        ],
+      ),
+    );
   }
 
-  Widget _importActions(BuildContext context, ProjectController controller) {
-    final checked = _selectedShotIds.length;
-    final busy = _isImporting || _isExporting || _isSavingImport;
-    final filterCount = _activeFilterChips(controller).length;
-    const all = ProjectController.allOption;
-    final showPicked = controller.selectedShowId != all;
+  Widget _toolbar(ProjectController controller) {
+    final checked = _sheet.checkedRowIds.toList();
+    final focused = _focusedRow;
     return GridToolbar(
       groups: [
-        if (_canCreateClientShow || _canCreateShot)
+        GridToolbarGroup(
+          children: [
+            for (final scope in ProjectScope.values)
+              GridButton(
+                icon: scope == ProjectScope.active
+                    ? Icons.pending_actions_outlined
+                    : Icons.view_list_outlined,
+                label: scope.label,
+                kind: GridButtonKind.toggle,
+                selected: controller.scope == scope,
+                tooltip: scope == ProjectScope.active
+                    ? 'Shots whose Client Status is WIP or awaiting approval'
+                    : 'Every shot in Production Management',
+                onPressed: () => controller
+                    .setScope(scope)
+                    .then((_) => _scheduleSessionSave()),
+              ),
+          ],
+        ),
+        if (!_isArtist)
           GridToolbarGroup(
             children: [
-              GridMenuButton(
-                icon: Icons.add,
-                label: 'Create',
-                entries: [
-                  if (_canCreateShot)
-                    GridMenuEntry(
-                      icon: Icons.add_photo_alternate_outlined,
-                      label: 'New shot',
-                      description: showPicked
-                          ? 'Add a shot to the selected show'
-                          : 'Pick a show in Filters first',
-                      enabled: showPicked,
-                      onSelected: () => _openShotDialog(context, controller),
-                    ),
-                  if (_canCreateClientShow) ...[
-                    GridMenuEntry(
-                      icon: Icons.business_outlined,
-                      label: 'New client',
-                      onSelected: () => _openClientDialog(context, controller),
-                    ),
-                    GridMenuEntry(
-                      icon: Icons.movie_outlined,
-                      label: 'New show',
-                      description: controller.selectedClientId == all
-                          ? 'Pick a client in Filters first'
-                          : 'Add a show to the selected client',
-                      enabled: controller.selectedClientId != all,
-                      onSelected: () => _openShowDialog(context, controller),
-                    ),
-                  ],
-                ],
+              GridButton(
+                icon: Icons.person_add_alt_outlined,
+                label: 'Add artist',
+                busy: _isChangingRows,
+                tooltip: focused == null
+                    ? 'Select a shot first: adds a row for another artist'
+                    : 'Add a row for another artist on ${_shotName(focused)}',
+                onPressed: focused == null || _isChangingRows
+                    ? null
+                    : () => _addArtist(focused),
               ),
+              if (checked.isNotEmpty)
+                GridButton(
+                  icon: Icons.cleaning_services_outlined,
+                  label: 'Clear ${checked.length}',
+                  tooltip: 'Blank the assignment fields of the checked rows',
+                  onPressed: _isChangingRows ? null : () => _clearRows(checked),
+                ),
+              if (checked.isNotEmpty && _deleteEnabled)
+                GridButton(
+                  icon: Icons.delete_outline,
+                  label: 'Delete ${checked.length}',
+                  kind: GridButtonKind.danger,
+                  tooltip: 'Delete the checked artist rows',
+                  onPressed: _isChangingRows
+                      ? null
+                      : () => _deleteRows(checked),
+                ),
             ],
           ),
         GridToolbarGroup(
           children: [
-            if (_canCreateShot)
-              GridMenuButton(
-                icon: Icons.upload_file_outlined,
-                label: 'Import',
-                busy: _isImporting,
-                entries: [
-                  GridMenuEntry(
-                    icon: Icons.content_paste_go_outlined,
-                    label: 'Paste CSV',
-                    description: 'Paste rows copied from a spreadsheet',
-                    onSelected: () => _openPasteCsvDialog(controller),
-                  ),
-                  GridMenuEntry(
-                    icon: Icons.upload_file_outlined,
-                    label: 'Import file',
-                    description: 'Excel or CSV (.xlsx, .xls, .csv)',
-                    onSelected: () => _pickAndParseExcel(controller),
-                  ),
-                ],
-              ),
             GridButton(
               icon: Icons.download_outlined,
               label: 'Export',
               busy: _isExporting,
-              tooltip: 'Download the shots as Excel',
-              onPressed: () => _exportShotsAsExcel(controller),
-            ),
-          ],
-        ),
-        GridToolbarGroup(
-          children: [
-            GridButton(
-              icon: Icons.filter_alt_outlined,
-              label: 'Filters',
-              kind: GridButtonKind.toggle,
-              selected: filterCount > 0,
-              badge: filterCount,
-              tooltip: 'Department, client, show and field filters',
-              onPressed: busy ? null : () => _showFilterDialog(context, controller),
+              tooltip: 'Download the listed rows as Excel',
+              onPressed: _isExporting ? null : _exportAsExcel,
             ),
             GridButton(
               icon: Icons.border_all,
@@ -1417,392 +1139,285 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
               icon: Icons.refresh,
               label: 'Refresh',
               busy: controller.isLoading,
-              tooltip: 'Reload shots from the server',
-              onPressed: controller.isLoading ? null : controller.loadShots,
+              tooltip: 'Reload from Production Management',
+              onPressed: controller.isLoading ? null : controller.loadRows,
             ),
           ],
         ),
-        if (_deleteEnabled && _sheet.rowCount > 0)
+        // These feed the Tasks module; the grid's own shots come from
+        // Production Management.
+        if (_importEnabled || _isBroadAccess)
           GridToolbarGroup(
             children: [
-              GridButton(
-                icon: _sheet.allViewRowsChecked ? Icons.deselect : Icons.select_all,
-                label: _sheet.allViewRowsChecked ? 'Deselect all' : 'Select all',
-                onPressed: _isDeleting
-                    ? null
-                    : () => _sheet.setAllChecked(!_sheet.allViewRowsChecked),
+              GridMenuButton(
+                icon: Icons.task_alt_outlined,
+                label: 'Tasks data',
+                busy: _isImporting || _isSavingImport,
+                entries: [
+                  if (_importEnabled) ...[
+                    GridMenuEntry(
+                      icon: Icons.upload_file_outlined,
+                      label: 'Import file',
+                      description:
+                          'Shots for the Tasks page (.xlsx, .xls, .csv)',
+                      onSelected: () => _pickAndParseExcel(controller),
+                    ),
+                    GridMenuEntry(
+                      icon: Icons.content_paste_go_outlined,
+                      label: 'Paste CSV',
+                      description:
+                          'Shots for the Tasks page, from a spreadsheet',
+                      onSelected: () => _openPasteCsvDialog(controller),
+                    ),
+                    GridMenuEntry(
+                      icon: Icons.add_photo_alternate_outlined,
+                      label: 'New shot',
+                      description: 'Add one shot to the Tasks page',
+                      onSelected: () => _openShotDialog(controller),
+                    ),
+                  ],
+                  if (_isBroadAccess) ...[
+                    GridMenuEntry(
+                      icon: Icons.business_outlined,
+                      label: 'New client',
+                      onSelected: () => _openCreateDialog(
+                        _ClientDialog(controller: controller),
+                        'Client created',
+                      ),
+                    ),
+                    GridMenuEntry(
+                      icon: Icons.movie_outlined,
+                      label: 'New show',
+                      onSelected: () async {
+                        await controller.ensureLookups();
+                        if (!mounted) return;
+                        await _openCreateDialog(
+                          _ShowFormDialog(
+                            controller: controller,
+                            clientName: _client,
+                          ),
+                          'Show created',
+                        );
+                      },
+                    ),
+                  ],
+                ],
               ),
-              if (checked > 0)
-                GridButton(
-                  icon: Icons.delete_outline,
-                  label: checked == 1 ? 'Delete shot' : 'Delete $checked shots',
-                  kind: GridButtonKind.danger,
-                  busy: _isDeleting,
-                  onPressed: () => _confirmBulkDelete(context, controller),
-                ),
             ],
           ),
       ],
     );
   }
 
-  Future<void> _openClientDialog(
-    BuildContext context,
-    ProjectController controller,
-  ) async {
-    final created = await showDialog<bool>(
-      context: context,
-      builder: (_) => _ClientDialog(controller: controller),
-    );
-    if (created == true && context.mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Client created')));
-    }
-  }
-
-  Future<void> _openShowDialog(
-    BuildContext context,
-    ProjectController controller,
-  ) async {
-    final created = await showDialog<bool>(
-      context: context,
-      builder: (_) => _ShowFormDialog(controller: controller),
-    );
-    if (created == true && context.mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Show created')));
-    }
-  }
-
-  Future<void> _showFilterDialog(
-    BuildContext context,
-    ProjectController controller,
-  ) async {
-    final result = await showDialog<_ProjectFilterResult>(
-      context: context,
-      builder: (ctx) => _ProjectFilterDialog(
-        controller: controller,
-        initialShotId: _shotIdFilter,
-        initialCoordinatorChips: _coordinatorChips,
-        initialStartFrame: _startFrameFilter,
-        initialEndFrame: _endFrameFilter,
-        initialTotalFrames: _totalFramesFilter,
-        initialArtistNameChips: _artistNameChips,
-        initialLevelOfShotChips: _levelOfShotChips,
-        initialAllocationDate: _allocationDateFilter,
-        initialAllocationEta: _allocationEtaFilter,
-        initialStartingDate: _startingDateFilter,
-        initialCompleteDate: _completeDateFilter,
-        initialClientEta: _clientEtaFilter,
-        initialDueDate: _dueDateFilter,
-        initialDailyWip: _dailyWipFilter,
-        initialMandays: _mandaysFilter,
-        initialConsumedMandays: _consumedMandaysFilter,
-        initialSavedMandays: _savedMandaysFilter,
-        initialApprovedVersion: _approvedVersionFilter,
-        initialApprovedByChips: _approvedByChips,
-        initialComments: _commentsFilter,
-        initialUploadedOn: _uploadedOnFilter,
-        initialComplexityChips: _complexityChips,
-        initialStatusChips: _statusChips,
-        initialInternalStatusChips: _internalStatusChips,
-        initialPriorityChips: _priorityChips,
-        initialFromRotoChips: _fromRotoChips,
-        initialFromPaintChips: _fromPaintChips,
-        initialFromMmChips: _fromMmChips,
-        initialFromCompChips: _fromCompChips,
-      ),
-    );
-    if (result == null || !mounted) return;
-
-    if (result.department != null &&
-        result.department != controller.selectedDepartment) {
-      controller.selectDepartment(result.department);
-    }
-    if (result.clientId != null &&
-        result.clientId != controller.selectedClientId) {
-      await controller.selectClient(result.clientId);
-    }
-    if (result.showId != null && result.showId != controller.selectedShowId) {
-      controller.selectShow(result.showId);
-    }
-
-    setState(() {
-      _shotIdFilter = result.shotId;
-      _coordinatorChips = result.coordinatorChips;
-      _startFrameFilter = result.startFrame;
-      _endFrameFilter = result.endFrame;
-      _totalFramesFilter = result.totalFrames;
-      _artistNameChips = result.artistNameChips;
-      _levelOfShotChips = result.levelOfShotChips;
-      _allocationDateFilter = result.allocationDate;
-      _allocationEtaFilter = result.allocationEta;
-      _startingDateFilter = result.startingDate;
-      _completeDateFilter = result.completeDate;
-      _clientEtaFilter = result.clientEta;
-      _dueDateFilter = result.dueDate;
-      _dailyWipFilter = result.dailyWip;
-      _mandaysFilter = result.mandays;
-      _consumedMandaysFilter = result.consumedMandays;
-      _savedMandaysFilter = result.savedMandays;
-      _approvedVersionFilter = result.approvedVersion;
-      _approvedByChips = result.approvedByChips;
-      _commentsFilter = result.comments;
-      _uploadedOnFilter = result.uploadedOn;
-      _complexityChips = result.complexityChips;
-      _statusChips = result.statusChips;
-      _internalStatusChips = result.internalStatusChips;
-      _priorityChips = result.priorityChips;
-      _fromRotoChips = result.fromRotoChips;
-      _fromPaintChips = result.fromPaintChips;
-      _fromMmChips = result.fromMmChips;
-      _fromCompChips = result.fromCompChips;
-    });
-    _scheduleSessionSave();
-  }
-
-  Widget _shots(BuildContext context, ProjectController controller) {
-    if (controller.isLoading) {
+  Widget _grid(ProjectController controller) {
+    if (controller.isLoading && controller.rows.isEmpty) {
       return const GridLoadingState(message: 'Loading shots…');
     }
-    if (controller.selectedDepartment == null ||
-        controller.selectedShowId == null ||
-        controller.shots.isEmpty) {
+    if (controller.error != null) {
       return GridEmptyState(
-        icon: Icons.movie_outlined,
-        title: 'No shots here yet',
-        message: controller.error != null
-            ? 'Couldn’t load shots: ${controller.error}'
-            : 'Projects lists shots with Client Status WIP or Awaiting '
-                  'Approval. Pick another department, client or show in '
-                  'Filters, or create / import shots.',
-        action: OutlinedButton.icon(
-          onPressed: () => _showFilterDialog(context, controller),
-          icon: const Icon(Icons.filter_alt_outlined, size: 18),
-          label: const Text('Open filters'),
+        icon: Icons.cloud_off_outlined,
+        color: GridPalette.danger,
+        title: 'Couldn’t load the shots',
+        message: controller.error!,
+        action: FilledButton.icon(
+          onPressed: controller.loadRows,
+          icon: const Icon(Icons.refresh, size: 18),
+          label: const Text('Try again'),
         ),
       );
     }
-
-    // ── Rebuild cache only when shots list changes ──────────────────
-    if (_cachedShotsRevision != controller.shotsRevision ||
-        _cachedShotsLength != controller.shots.length ||
-        _cachedRows == null) {
-      _cachedShotsRevision = controller.shotsRevision;
-      _cachedShotsLength = controller.shots.length;
-      _cachedRows = List<Map<String, dynamic>>.generate(
-        controller.shots.length,
-        (index) {
-          final shot = controller.shots[index];
-          return {
-            'sno': index + 1,
-            'shotId': shot.shotCode,
-            'coordinator': shot.coordinator ?? '-',
-            'clientName': shot.clientName ?? '-',
-            'showName': shot.showName ?? '-',
-            'startFrame': shot.frameIn,
-            'endFrame': shot.frameOut,
-            'totalFrames': shot.totalFrames > 0
-                ? shot.totalFrames
-                : (shot.frameOut - shot.frameIn + 1),
-            'artistName': shot.artistName ?? '-',
-            'levelOfShot': shot.levelOfShot ?? '-',
-            'allocationDate': _fmtDate(shot.allocationDate),
-            'allocationEta': _fmtDate(shot.allocationEta),
-            'startingDate': _fmtDate(shot.startingDate),
-            'completeDate': _fmtDate(shot.completeDate),
-            'clientEta': _fmtDate(shot.clientEta),
-            'dueDate': _fmtDate(shot.dueDate),
-            'dailyWip': shot.dailyWip.toStringAsFixed(1),
-            'mandays': shot.mandays.toStringAsFixed(1),
-            'consumedMandays': shot.consumedMandays.toStringAsFixed(1),
-            'savedMandays': shot.savedMandays.toStringAsFixed(1),
-            'approvedVersion': shot.approvedVersion ?? '-',
-            'approvedBy': shot.approvedBy ?? '-',
-            'comments': shot.comments ?? '-',
-            'complexity': shot.complexity ?? '-',
-            'department': shot.department,
-            'fromRoto': shot.fromRoto ?? '-',
-            'fromPaint': shot.fromPaint ?? '-',
-            'fromMm': shot.fromMm ?? '-',
-            'fromComp': shot.fromComp ?? '-',
-            'status': shot.status,
-            'internalStatus': shot.internalStatus ?? '-',
-            'uploadedOn': _fmtDate(shot.uploadedOn),
-            'priority': (shot.priority == null || shot.priority!.isEmpty)
-                ? 'None'
-                : shot.priority!,
-            'shot': shot,
-          };
-        },
-        growable: false,
+    if (controller.rows.isEmpty) {
+      final active = controller.scope == ProjectScope.active;
+      return GridEmptyState(
+        icon: Icons.movie_outlined,
+        title: active ? 'No shots in progress' : 'No shots yet',
+        message: active
+            ? 'Shots appear here when their Client Status in Production '
+                  'Management is WIP or Awaiting Approval.'
+            : 'Add shots in Production Management; they appear here at once.',
+        action: active
+            ? OutlinedButton(
+                onPressed: () => controller.setScope(ProjectScope.all),
+                child: const Text('Show all shots'),
+              )
+            : null,
       );
     }
-
-    final cachedRows = _cachedRows!;
-
-    // ── Filters-dialog filters, computed once per shots/filter change. The
-    //    grid's own column filters apply on top of this. ──
-    final signature =
-        '${_buildShotFilterSignature(controller)}#rev${controller.shotsRevision}';
-    if (_filterSignature != signature || _cachedFilteredRows == null) {
-      _filterSignature = signature;
-      _cachedFilteredRows = cachedRows
-          .where((row) {
-            // Case-insensitive + date-aware matching (see grid_filter_utils).
-            bool contains(String key, String query) =>
-                gridTextContains(row[key], query);
-
-            bool chipMatch(String key, Set<String> selected) {
-              if (selected.isEmpty) return true;
-              final value = (row[key] ?? '').toString();
-              if (selected.contains(value)) return true;
-              // Values may hold a comma-separated list (e.g. multi-department
-              // shots) — match if any part matches any selected chip, after
-              // normalizing case/whitespace so chip labels like "Inhouse / FL"
-              // match stored values like "Inhouse/FL".
-              final parts = value
-                  .split(',')
-                  .map((p) => _normalizeChipValue(p))
-                  .where((p) => p.isNotEmpty)
-                  .toList();
-              for (final p in parts) {
-                for (final s in selected) {
-                  if (p == _normalizeChipValue(s)) return true;
-                }
-              }
-              return false;
-            }
-
-            return contains('shotId', _shotIdFilter) &&
-                chipMatch('coordinator', _coordinatorChips) &&
-                contains('startFrame', _startFrameFilter) &&
-                contains('endFrame', _endFrameFilter) &&
-                contains('totalFrames', _totalFramesFilter) &&
-                chipMatch('artistName', _artistNameChips) &&
-                chipMatch('levelOfShot', _levelOfShotChips) &&
-                contains('allocationDate', _allocationDateFilter) &&
-                contains('allocationEta', _allocationEtaFilter) &&
-                contains('startingDate', _startingDateFilter) &&
-                contains('completeDate', _completeDateFilter) &&
-                contains('clientEta', _clientEtaFilter) &&
-                contains('dueDate', _dueDateFilter) &&
-                contains('dailyWip', _dailyWipFilter) &&
-                contains('mandays', _mandaysFilter) &&
-                contains('consumedMandays', _consumedMandaysFilter) &&
-                contains('savedMandays', _savedMandaysFilter) &&
-                contains('approvedVersion', _approvedVersionFilter) &&
-                chipMatch('approvedBy', _approvedByChips) &&
-                contains('comments', _commentsFilter) &&
-                chipMatch('complexity', _complexityChips) &&
-                chipMatch('status', _statusChips) &&
-                chipMatch('internalStatus', _internalStatusChips) &&
-                contains('uploadedOn', _uploadedOnFilter) &&
-                chipMatch('priority', _priorityChips) &&
-                chipMatch('fromRoto', _fromRotoChips) &&
-                chipMatch('fromPaint', _fromPaintChips) &&
-                chipMatch('fromMm', _fromMmChips) &&
-                chipMatch('fromComp', _fromCompChips);
-          })
-          .toList(growable: false);
-    }
-
-    final filteredRows = _cachedFilteredRows!;
-    final rowsSignature = '$signature#${filteredRows.length}';
-    if (rowsSignature != _sheetRowsSignature) {
-      _sheetRowsSignature = rowsSignature;
-      _pendingSheetRows = filteredRows;
-      _scheduleSheetSync(controller);
-    }
-
-    return ListenableBuilder(
-        listenable: _sheet,
-        builder: (context, _) {
-          final drafts = _sheet.drafts.length;
-          return SheetGrid(
-            controller: _sheet,
-            gridId: _gridId,
-            presence: _presence,
-            // v2: layouts saved for the old columns would undo the new order.
-            layoutStorageKey: 'projects.v2.$_userId',
-            userRole: _userRole,
-            showCellBorders: _showCellBorders,
-            rowHeight: 34,
-            rowLabel: (row) => (row.values['shotId'] ?? row.id).toString(),
-            emptyMessage: 'No shots match the filters.',
-            toolbarLeading: [
-              if (drafts > 0)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8, top: 3, bottom: 3),
-                  child: GridButton(
-                    icon: Icons.save_outlined,
-                    label: 'Save $drafts new row(s)',
-                    kind: GridButtonKind.primary,
-                    busy: _isSavingDrafts,
-                    tooltip: 'Create the rows added by paste or fill',
-                    onPressed: () => _saveDraftShots(controller),
-                  ),
-                ),
-            ],
-          );
-        },
+    return SheetGrid(
+      controller: _sheet,
+      gridId: _gridId,
+      presence: _presence,
+      // v3: layouts saved for the old columns would undo the new order.
+      layoutStorageKey: 'projects.v3.$_userId',
+      userRole: _userRole,
+      showCellBorders: _showCellBorders,
+      rowLabel: _shotName,
+      rowActions: _rowActions,
+      emptyMessage: 'No shots match the department, client and show.',
     );
   }
 
-  /// Resolves the show/department the import rows will be written to.
-  ///
-  /// When the toolbar filter already has a specific show + department the
-  /// import proceeds with those. When either is on "All", a small picker asks
-  /// the user for the target before any parsing/saving happens — so imports
-  /// are never blocked by the current filter selection.
-  /// Resolves the show/department that import rows are written to.
-  ///
-  /// When the toolbar filter already has a specific show + department the
-  /// import proceeds with those.  When [promptIfUnresolved] is true and either
-  /// is on "All", a small picker asks the user for the target — kept only for
-  /// the paste-CSV flow, whose rows carry no client/show columns.  Excel
-  /// imports pass `false`: client + show are resolved per row from the file
-  /// itself, so the user is never asked.
+  // ─── Export ───────────────────────────────────────────────────────────────
+  Future<void> _exportAsExcel() async {
+    final rows = _sheet.filteredRows;
+    if (rows.isEmpty) return _message('No rows available to export.');
+    setState(() => _isExporting = true);
+    try {
+      final excel = Excel.createExcel();
+      final sheet = excel[excel.getDefaultSheet() ?? 'Projects'];
+      final lastCol = _columnLabels.length - 1;
+      final totals = _totals(rows);
+      void add(List<CellValue> cells, CellStyle? style, {double? height}) {
+        final index = sheet.maxRows;
+        sheet.appendRow([
+          ...cells,
+          for (var i = cells.length; i <= lastCol; i++) TextCellValue(''),
+        ]);
+        if (style != null) {
+          ExcelExportUtils.styleRow(
+            sheet,
+            rowIndex: index,
+            fromCol: 0,
+            toCol: lastCol,
+            style: style,
+          );
+        }
+        if (height != null) {
+          ExcelExportUtils.setRowHeight(sheet, index, height);
+        }
+      }
+
+      CellValue cell(String key, Object? value) {
+        if (value == null) return TextCellValue('');
+        if (value is int) return IntCellValue(value);
+        if (value is num) return DoubleCellValue(value.toDouble());
+        return TextCellValue(SheetValues.display(_sheet.column(key)!, value));
+      }
+
+      ExcelExportUtils.setColumnWidths(sheet, const [
+        8, 16, 14, 16, 18, 10, 18, 16, 15, 15, 12, 30, 13, 14, 12, 13, 15, //
+      ]);
+      final titleRow = sheet.maxRows;
+      add(
+        [TextCellValue(widget.moduleLabel)],
+        ExcelExportUtils.titleCellStyle(),
+        height: 34,
+      );
+      ExcelExportUtils.mergeRowAcross(
+        sheet,
+        rowIndex: titleRow,
+        fromCol: 0,
+        toCol: lastCol,
+      );
+      add(const [], null);
+      add(
+        [
+          for (final label in const [
+            'DEPARTMENT', 'CLIENT', 'SHOW', 'TOTAL SHOTS', 'TOTAL MANDAYS', //
+          ])
+            TextCellValue(label),
+        ],
+        ExcelExportUtils.metaLabelStyle(),
+        height: 26,
+      );
+      add(
+        [
+          TextCellValue(_roleDepartment ?? _department),
+          TextCellValue(_client),
+          TextCellValue(_show),
+          IntCellValue(totals.shots),
+          DoubleCellValue(totals.mandays),
+        ],
+        ExcelExportUtils.metaValueStyle(),
+        height: 26,
+      );
+      add(const [], null);
+      add(
+        [for (final (_, label) in _columnLabels) TextCellValue(label)],
+        ExcelExportUtils.tableHeaderStyle(),
+        height: 26,
+      );
+      final dataStyle = ExcelExportUtils.dataCellStyle();
+      for (final row in rows) {
+        add(
+          [for (final (key, _) in _columnLabels) cell(key, row.values[key])],
+          dataStyle,
+          height: 26,
+        );
+      }
+
+      final bytes = excel.encode();
+      if (bytes == null || bytes.isEmpty) {
+        throw Exception('Unable to generate Excel file');
+      }
+      final now = DateTime.now();
+      final fileName = ExcelExportUtils.buildExportFileName(
+        prefix: '${widget.exportFilePrefix}_export',
+        department: _roleDepartment ?? _department,
+        month: now.month,
+        year: now.year,
+      );
+      await FileSaver.instance.saveFile(
+        name: fileName.replaceAll('.xlsx', ''),
+        bytes: Uint8List.fromList(bytes),
+        fileExtension: 'xlsx',
+        mimeType: MimeType.microsoftExcel,
+      );
+      _message('Downloaded: $fileName');
+    } catch (e) {
+      _message('Export failed: $e');
+    } finally {
+      if (mounted) setState(() => _isExporting = false);
+    }
+  }
+
+  // ─── Shots for the Tasks module: create & import ──────────────────────────
+  Future<void> _openCreateDialog(Widget dialog, String done) async {
+    final created = await showDialog<bool>(
+      context: context,
+      builder: (_) => dialog,
+    );
+    if (created == true) _message(done);
+  }
+
+  Future<void> _openShotDialog(ProjectController controller) async {
+    final target = await _resolveImportTarget(
+      controller,
+      title: 'New shot for Tasks',
+    );
+    if (target == null || !mounted) return;
+    await _openCreateDialog(
+      _ShotDialog(
+        controller: controller,
+        showId: target.showId,
+        department: target.department,
+      ),
+      'Shot saved. It is listed on the Tasks page.',
+    );
+  }
+
+  /// Asks which show (and optionally department) new shots belong to.
   Future<_ImportTargetResult?> _resolveImportTarget(
     ProjectController controller, {
-    bool promptIfUnresolved = true,
+    String title = 'Import shots for Tasks',
   }) async {
-    final showSpecific =
-        controller.selectedShowId != null &&
-        controller.selectedShowId != ProjectController.allOption;
-    final deptSpecific =
-        controller.selectedDepartment != null &&
-        controller.selectedDepartment != ProjectController.allOption;
-    if (showSpecific && deptSpecific) {
-      return _ImportTargetResult(
-        showId: controller.selectedShowId!,
-        department: controller.selectedDepartment!,
-      );
-    }
-    if (!promptIfUnresolved) {
-      // No dialog: rows resolve client/show from the file.  The toolbar
-      // selection (if any) is only used as a fallback for rows whose file
-      // has no usable client/show value.
-      return _ImportTargetResult(
-        showId: showSpecific ? controller.selectedShowId! : '',
-        department: deptSpecific ? controller.selectedDepartment! : '',
-      );
-    }
+    await controller.ensureLookups();
     if (!mounted) return null;
     return showDialog<_ImportTargetResult>(
       context: context,
-      builder: (dialogContext) => _ImportTargetDialog(controller: controller),
+      builder: (_) => _ImportTargetDialog(
+        controller: controller,
+        title: title,
+        showName: _show,
+        department: _roleDepartment,
+      ),
     );
   }
 
   Future<void> _pickAndParseExcel(ProjectController controller) async {
-    // Never ask the user for client/show — everything comes from the file.
-    final target = await _resolveImportTarget(
-      controller,
-      promptIfUnresolved: false,
-    );
-    if (target == null || !mounted) return;
+    // Never ask the user for client/show: every row names its own in the file.
     setState(() => _isImporting = true);
+    await controller.ensureLookups();
     try {
       final result = await FilePicker.pickFiles(
         type: FileType.custom,
@@ -1826,8 +1441,8 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
         <String, dynamic>{
           'bytes': bytes,
           'extension': extension,
-          'showId': target.showId,
-          'department': target.department,
+          'showId': '',
+          'department': '',
           'shotStatuses': AppConstants.shotStatuses,
           'baseUrl': ApiConstants.baseUrl,
           'endpoint': ApiConstants.projectShotsBulkUpsert,
@@ -1854,15 +1469,10 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
                 },
               )
               .toList(),
-          'targetShowId': target.showId,
+          'targetShowId': '',
         },
       );
 
-      if (!mounted) return;
-
-      // Refresh the grid ONCE with all the newly-saved rows (instead of after
-      // every 100-row chunk, which used to rebuild the whole table repeatedly).
-      await controller.loadShots();
       if (!mounted) return;
 
       final total = (outcome['total'] as int?) ?? 0;
@@ -1883,7 +1493,7 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Saved $total rows to the server '
+            'Saved $total shots for the Tasks page '
             '(created: $created, updated: $updated, errors: ${errors.length})',
           ),
         ),
@@ -2054,274 +1664,6 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
     }
   }
 
-  Future<void> _exportShotsAsExcel(ProjectController controller) async {
-    final shots = controller.shots;
-    if (shots.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No rows available to export.')),
-      );
-      return;
-    }
-
-    const totalCols = 31;
-    const lastCol = totalCols - 1;
-
-    setState(() => _isExporting = true);
-    try {
-      final excel = Excel.createExcel();
-      final sheetName = excel.getDefaultSheet() ?? 'Shots';
-      final sheet = excel[sheetName];
-      final titleStyle = ExcelExportUtils.titleCellStyle();
-      final labelStyle = ExcelExportUtils.metaLabelStyle();
-      final valueStyle = ExcelExportUtils.metaValueStyle();
-      final headerStyle = ExcelExportUtils.tableHeaderStyle();
-      final dataStyle = ExcelExportUtils.dataCellStyle();
-
-      final totalMandays = shots.fold<double>(0, (s, r) => s + r.mandays);
-      final dept = controller.selectedDepartment ?? 'All';
-      final client = controller.selectedClientId == ProjectController.allOption
-          ? 'All'
-          : (controller.clients
-                .firstWhere(
-                  (c) => c.clientId == controller.selectedClientId,
-                  orElse: () => controller.clients.first,
-                )
-                .clientName);
-      final show = controller.selectedShowId == ProjectController.allOption
-          ? 'All'
-          : (controller.shows
-                .firstWhere(
-                  (s) => s.showId == controller.selectedShowId,
-                  orElse: () => controller.shows.first,
-                )
-                .showName);
-
-      // Column widths
-      ExcelExportUtils.setColumnWidths(sheet, [
-        8,
-        14,
-        14,
-        14,
-        14,
-        12,
-        12,
-        12,
-        14,
-        14,
-        14,
-        14,
-        14,
-        14,
-        12,
-        10,
-        14,
-        12,
-        14,
-        14,
-        18,
-        12,
-        14,
-        12,
-        12,
-        10,
-        10,
-        14,
-        12,
-        16,
-        14,
-      ]);
-
-      // ---- Title row ----
-      final titleRow = sheet.maxRows;
-      final titleCells = List<CellValue>.filled(totalCols, TextCellValue(''));
-      titleCells[0] = TextCellValue('Shots Export');
-      sheet.appendRow(titleCells);
-      ExcelExportUtils.mergeRowAcross(
-        sheet,
-        rowIndex: titleRow,
-        fromCol: 0,
-        toCol: lastCol,
-      );
-      ExcelExportUtils.styleRow(
-        sheet,
-        rowIndex: titleRow,
-        fromCol: 0,
-        toCol: lastCol,
-        style: titleStyle,
-      );
-      ExcelExportUtils.setRowHeight(sheet, titleRow, 34);
-
-      // spacer
-      sheet.appendRow(List<CellValue>.filled(totalCols, TextCellValue('')));
-
-      // ---- Metadata label row ----
-      final metaLabelRow = sheet.maxRows;
-      final metaLabels = List<CellValue>.filled(totalCols, TextCellValue(''));
-      metaLabels[0] = TextCellValue('DEPARTMENT');
-      metaLabels[1] = TextCellValue('CLIENT');
-      metaLabels[2] = TextCellValue('SHOW');
-      metaLabels[3] = TextCellValue('TOTAL SHOTS');
-      metaLabels[4] = TextCellValue('TOTAL MANDAYS');
-      sheet.appendRow(metaLabels);
-      ExcelExportUtils.styleRow(
-        sheet,
-        rowIndex: metaLabelRow,
-        fromCol: 0,
-        toCol: lastCol,
-        style: labelStyle,
-      );
-      ExcelExportUtils.setRowHeight(sheet, metaLabelRow, 26);
-
-      // ---- Metadata value row ----
-      final metaValueRow = sheet.maxRows;
-      final metaValues = List<CellValue>.filled(totalCols, TextCellValue(''));
-      metaValues[0] = TextCellValue(dept);
-      metaValues[1] = TextCellValue(client);
-      metaValues[2] = TextCellValue(show);
-      metaValues[3] = IntCellValue(shots.length);
-      metaValues[4] = DoubleCellValue(totalMandays);
-      sheet.appendRow(metaValues);
-      ExcelExportUtils.styleRow(
-        sheet,
-        rowIndex: metaValueRow,
-        fromCol: 0,
-        toCol: lastCol,
-        style: valueStyle,
-      );
-      ExcelExportUtils.setRowHeight(sheet, metaValueRow, 26);
-
-      // spacer
-      sheet.appendRow(List<CellValue>.filled(totalCols, TextCellValue('')));
-
-      // ---- Table header row ----
-      final headerRow = sheet.maxRows;
-      sheet.appendRow([
-        TextCellValue('S.No'),
-        TextCellValue('Coordinator'),
-        TextCellValue('Client'),
-        TextCellValue('Show'),
-        TextCellValue('Shot ID'),
-        TextCellValue('Start Frame'),
-        TextCellValue('End Frame'),
-        TextCellValue('Total Frames'),
-        TextCellValue('Artist Name'),
-        TextCellValue('Level of Shot'),
-        TextCellValue('Allocation Date'),
-        TextCellValue('Allocation ETA'),
-        TextCellValue('Starting Date'),
-        TextCellValue('Complete Date'),
-        TextCellValue('Daily WIP %'),
-        TextCellValue('Mandays'),
-        TextCellValue('Consumed Mandays'),
-        TextCellValue('Saved Mandays'),
-        TextCellValue('Approved Version'),
-        TextCellValue('Approved By'),
-        TextCellValue('Comments'),
-        TextCellValue('Complexity'),
-        TextCellValue('Department'),
-        TextCellValue('From Roto'),
-        TextCellValue('From Paint'),
-        TextCellValue('From MM'),
-        TextCellValue('From Comp'),
-        TextCellValue('Client Status'),
-        TextCellValue('Priority'),
-        TextCellValue('Internal Status'),
-        TextCellValue('Uploaded on'),
-      ]);
-      ExcelExportUtils.styleRow(
-        sheet,
-        rowIndex: headerRow,
-        fromCol: 0,
-        toCol: lastCol,
-        style: headerStyle,
-      );
-      ExcelExportUtils.setRowHeight(sheet, headerRow, 26);
-
-      // ---- Data rows ----
-      for (var i = 0; i < shots.length; i++) {
-        final shot = shots[i];
-        final totalFrames = shot.totalFrames > 0
-            ? shot.totalFrames
-            : (shot.frameOut - shot.frameIn + 1);
-        final dataRowIndex = sheet.maxRows;
-        sheet.appendRow([
-          IntCellValue(i + 1),
-          TextCellValue(shot.coordinator ?? '-'),
-          TextCellValue(shot.clientName ?? '-'),
-          TextCellValue(shot.showName ?? '-'),
-          TextCellValue(shot.shotCode),
-          IntCellValue(shot.frameIn),
-          IntCellValue(shot.frameOut),
-          IntCellValue(totalFrames),
-          TextCellValue(shot.artistName ?? '-'),
-          TextCellValue(shot.levelOfShot ?? '-'),
-          TextCellValue(formatDateLikeExcelD(shot.allocationDate)),
-          TextCellValue(formatDateLikeExcelD(shot.allocationEta)),
-          TextCellValue(formatDateLikeExcelD(shot.startingDate)),
-          TextCellValue(formatDateLikeExcelD(shot.completeDate)),
-          DoubleCellValue(shot.dailyWip),
-          DoubleCellValue(shot.mandays),
-          DoubleCellValue(shot.consumedMandays),
-          DoubleCellValue(shot.savedMandays),
-          TextCellValue(shot.approvedVersion ?? '-'),
-          TextCellValue(shot.approvedBy ?? '-'),
-          TextCellValue(shot.comments ?? '-'),
-          TextCellValue(shot.complexity ?? '-'),
-          TextCellValue(shot.department),
-          TextCellValue(shot.fromRoto ?? '-'),
-          TextCellValue(shot.fromPaint ?? '-'),
-          TextCellValue(shot.fromMm ?? '-'),
-          TextCellValue(shot.fromComp ?? '-'),
-          TextCellValue(shot.status),
-          TextCellValue(
-            (shot.priority == null || shot.priority!.isEmpty)
-                ? 'None'
-                : shot.priority!,
-          ),
-          TextCellValue(shot.internalStatus ?? '-'),
-          TextCellValue(formatDateLikeExcelD(shot.uploadedOn)),
-        ]);
-        ExcelExportUtils.styleRow(
-          sheet,
-          rowIndex: dataRowIndex,
-          fromCol: 0,
-          toCol: lastCol,
-          style: dataStyle,
-        );
-        ExcelExportUtils.setRowHeight(sheet, dataRowIndex, 26);
-      }
-
-      final bytes = excel.encode();
-      if (bytes == null || bytes.isEmpty) {
-        throw Exception('Unable to generate Excel file');
-      }
-
-      final fileName = ExcelExportUtils.buildExportFileName(
-        prefix: 'shots_export',
-        department: controller.selectedDepartment,
-        month: DateTime.now().month,
-        year: DateTime.now().year,
-      );
-      await FileSaver.instance.saveFile(
-        name: fileName.replaceAll('.xlsx', ''),
-        bytes: Uint8List.fromList(bytes),
-        fileExtension: 'xlsx',
-        mimeType: MimeType.microsoftExcel,
-      );
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Downloaded: $fileName')));
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('Export failed: $e')));
-    } finally {
-      if (mounted) {
-        setState(() => _isExporting = false);
-      }
-    }
-  }
-
   Future<void> _uploadImportedRows(
     ProjectController controller,
     List<Map<String, dynamic>> rows,
@@ -2341,15 +1683,13 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
         final end = (i + chunkSize).clamp(0, rows.length);
         final chunk = rows.sublist(i, end);
         final batchLabel = '${i + 1}-${math.min(end, rows.length)}';
-        // reload:false → no full network refetch + grid rebuild after every
-        // chunk (that was the main source of UI jank during big imports).
-        final response = await controller.bulkUpsertShots(chunk, reload: false);
+        final response = await controller.bulkUpsertShots(chunk);
 
         if (!mounted) return;
 
         if (response == null) {
           final message =
-              controller.error ?? 'Unable to save batch $batchLabel';
+              controller.importError ?? 'Unable to save batch $batchLabel';
           ScaffoldMessenger.of(context)
               .showSnackBar(SnackBar(content: Text(message)));
           failed = true;
@@ -2379,17 +1719,11 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
         }
       }
 
-      // One single grid refresh AFTER all chunks complete (not per chunk).
-      if (!failed) {
-        await controller.loadShots();
-        if (!mounted) return;
-      }
-
       if (!failed && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Import complete. Created: $totalCreated, Updated: $totalUpdated, Errors: $totalErrors',
+              'Import complete, see the Tasks page. Created: $totalCreated, Updated: $totalUpdated, Errors: $totalErrors',
             ),
           ),
         );
@@ -2434,81 +1768,60 @@ class _ProjectsScreenState extends State<ProjectsScreen> {
       ),
     );
   }
+}
 
-  String _fmtDate(DateTime? d) => d == null
-      ? '—'
-      : '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+/// A labelled cell of the summary strip above the Projects grid.
+class _SummaryCell extends StatelessWidget {
+  const _SummaryCell({required this.label, required this.child, this.width});
 
-  /// Lower-cases and strips whitespace/trailing punctuation so chip labels
-  /// ('Inhouse / FL', 'WIP') match stored values ('Inhouse/FL', 'Wip').
-  static String _normalizeChipValue(String s) {
-    final t = s.toLowerCase();
-    return t.replaceAll(RegExp(r'[.\s]+$'), '').replaceAll(RegExp(r'\s+'), '');
-  }
+  final String label;
+  final Widget child;
+  final double? width;
 
-  Future<void> _confirmBulkDelete(
-    BuildContext context,
-    ProjectController controller,
-  ) async {
-    final count = _selectedShotIds.length;
-    if (count == 0 || !_deleteEnabled) return;
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Bulk Delete Shots'),
-        content: Text(
-          'Are you sure you want to delete $count selected shot(s)? '
-          'This action cannot be undone.',
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: width,
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(
+            color: GridPalette.muted,
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 0.5,
+          ),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          TextButton(
-            style: TextButton.styleFrom(foregroundColor: Colors.red),
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Delete All'),
-          ),
-        ],
+        const SizedBox(height: 5),
+        child,
+      ],
+    ),
+  );
+}
+
+class _SummaryNumber extends StatelessWidget {
+  const _SummaryNumber(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    height: 38,
+    child: Align(
+      alignment: Alignment.centerLeft,
+      widthFactor: 1,
+      child: Text(
+        text,
+        style: const TextStyle(
+          color: GridPalette.text,
+          fontSize: 20,
+          fontWeight: FontWeight.w700,
+        ),
       ),
-    );
-
-    if (confirmed != true || !mounted) return;
-
-    setState(() => _isDeleting = true);
-    try {
-      final shotIds = _selectedShotIds.toList();
-      final error = await controller.bulkDeleteShots(shotIds);
-      if (!context.mounted) return;
-      if (error != null) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Bulk delete failed: $error')));
-      } else {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$count shot(s) deleted.')));
-        _sheet.clearChecked();
-      }
-    } finally {
-      if (mounted) setState(() => _isDeleting = false);
-    }
-  }
-
-  Future<void> _openShotDialog(
-    BuildContext context,
-    ProjectController controller, {
-    ShotModel? shot,
-  }) async {
-    final result = await showDialog<bool>(
-      context: context,
-      builder: (_) => _ShotDialog(controller: controller, shot: shot),
-    );
-    if (result == true && context.mounted) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('Shot saved')));
-    }
-  }
+    ),
+  );
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -3499,25 +2812,6 @@ List<Map<String, dynamic>> _parseCsvRowsT(
   return out;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Chip-filter sub-page — navigated to from the filter dialog ListTiles.
-// Shows a search bar at the top, filtered chip grids, and a loader.
-// ─────────────────────────────────────────────────────────────────────────────
-
-class _ChipFieldGroup {
-  final String label;
-  final List<String> allItems;
-  final Set<String> selected;
-  final ValueChanged<Set<String>> onChanged;
-
-  const _ChipFieldGroup({
-    required this.label,
-    required this.allItems,
-    required this.selected,
-    required this.onChanged,
-  });
-}
-
 class _ClientDialog extends StatefulWidget {
   final ProjectController controller;
   const _ClientDialog({required this.controller});
@@ -3601,7 +2895,10 @@ class _ClientDialogState extends State<_ClientDialog> {
 
 class _ShowFormDialog extends StatefulWidget {
   final ProjectController controller;
-  const _ShowFormDialog({required this.controller});
+
+  /// The client picked at first, when it exists.
+  final String clientName;
+  const _ShowFormDialog({required this.controller, required this.clientName});
 
   @override
   State<_ShowFormDialog> createState() => _ShowFormDialogState();
@@ -3609,6 +2906,10 @@ class _ShowFormDialog extends StatefulWidget {
 
 class _ShowFormDialogState extends State<_ShowFormDialog> {
   final _name = TextEditingController();
+  late String? _clientId = widget.controller.clients
+      .where((c) => c.clientName == widget.clientName)
+      .firstOrNull
+      ?.clientId;
   bool _saving = false;
   String? _error;
 
@@ -3620,7 +2921,7 @@ class _ShowFormDialogState extends State<_ShowFormDialog> {
 
   Future<void> _save() async {
     final name = _name.text.trim();
-    final clientId = widget.controller.selectedClientId;
+    final clientId = _clientId;
     if (clientId == null) {
       setState(() => _error = 'Select a client first');
       return;
@@ -3652,6 +2953,16 @@ class _ShowFormDialogState extends State<_ShowFormDialog> {
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          CustomDropdown<String>(
+            labelText: 'Client',
+            value: _clientId,
+            items: [for (final c in widget.controller.clients) c.clientId],
+            itemToString: (id) => widget.controller.clients
+                .firstWhere((c) => c.clientId == id)
+                .clientName,
+            onChanged: (id) => setState(() => _clientId = id),
+          ),
+          SizedBox(height: SizeConfig.scaleHeight(context, 12)),
           CustomTextField(
             controller: _name,
             labelText: 'Show name',
@@ -3687,8 +2998,15 @@ class _ShowFormDialogState extends State<_ShowFormDialog> {
 
 class _ShotDialog extends StatefulWidget {
   final ProjectController controller;
-  final ShotModel? shot;
-  const _ShotDialog({required this.controller, this.shot});
+  final String showId;
+
+  /// Department picked with the show; empty when none was.
+  final String department;
+  const _ShotDialog({
+    required this.controller,
+    required this.showId,
+    required this.department,
+  });
 
   @override
   State<_ShotDialog> createState() => _ShotDialogState();
@@ -3755,46 +3073,33 @@ class _ShotDialogState extends State<_ShotDialog> {
   @override
   void initState() {
     super.initState();
-    final s = widget.shot;
-    _code = TextEditingController(text: s?.shotCode ?? '');
-    _coordinator = TextEditingController(text: s?.coordinator ?? '');
-    _frameIn = TextEditingController(text: s != null ? '${s.frameIn}' : '');
-    _frameOut = TextEditingController(text: s != null ? '${s.frameOut}' : '');
-    _totalFrames = TextEditingController(
-      text: s != null ? '${s.totalFrames}' : '',
-    );
-    _supBid = TextEditingController(
-      text: s != null ? '${s.supervisorBid}' : '',
-    );
-    _cliBid = TextEditingController(text: s != null ? '${s.clientBid}' : '');
-    _mandays = TextEditingController(text: s != null ? '${s.mandays}' : '');
-    _consumedMandays = TextEditingController(
-      text: s != null ? '${s.consumedMandays}' : '',
-    );
-    _savedMandays = TextEditingController(
-      text: s != null ? '${s.savedMandays}' : '',
-    );
-    _notes = TextEditingController(text: s?.notes ?? '');
-    _comments = TextEditingController(text: s?.comments ?? '');
-    _description = TextEditingController(text: s?.description ?? '');
-    _approvedVersion = TextEditingController(text: s?.approvedVersion ?? '');
-    _approvedBy = TextEditingController(text: s?.approvedBy ?? '');
-    _dailyWip = TextEditingController(text: s != null ? '${s.dailyWip}' : '');
-    _fromRoto = TextEditingController(text: s?.fromRoto ?? '');
-    _fromPaint = TextEditingController(text: s?.fromPaint ?? '');
-    _fromMm = TextEditingController(text: s?.fromMm ?? '');
-    _fromComp = TextEditingController(text: s?.fromComp ?? '');
-    _clientEta = TextEditingController(text: _fmtDateInput(s?.clientEta));
-    _dueDate = TextEditingController(text: _fmtDateInput(s?.dueDate));
-    _allocationDate = TextEditingController(
-      text: _fmtDateInput(s?.allocationDate),
-    );
-    _allocationEta = TextEditingController(
-      text: _fmtDateInput(s?.allocationEta),
-    );
-    _startingDate = TextEditingController(text: _fmtDateInput(s?.startingDate));
-    _completeDate = TextEditingController(text: _fmtDateInput(s?.completeDate));
-    _uploadedOn = TextEditingController(text: _fmtDateInput(s?.uploadedOn));
+    _code = TextEditingController();
+    _coordinator = TextEditingController();
+    _frameIn = TextEditingController();
+    _frameOut = TextEditingController();
+    _totalFrames = TextEditingController();
+    _supBid = TextEditingController();
+    _cliBid = TextEditingController();
+    _mandays = TextEditingController();
+    _consumedMandays = TextEditingController();
+    _savedMandays = TextEditingController();
+    _notes = TextEditingController();
+    _comments = TextEditingController();
+    _description = TextEditingController();
+    _approvedVersion = TextEditingController();
+    _approvedBy = TextEditingController();
+    _dailyWip = TextEditingController();
+    _fromRoto = TextEditingController();
+    _fromPaint = TextEditingController();
+    _fromMm = TextEditingController();
+    _fromComp = TextEditingController();
+    _clientEta = TextEditingController();
+    _dueDate = TextEditingController();
+    _allocationDate = TextEditingController();
+    _allocationEta = TextEditingController();
+    _startingDate = TextEditingController();
+    _completeDate = TextEditingController();
+    _uploadedOn = TextEditingController();
 
     final user = context.read<AuthController>().currentUser;
     final roleDepartments = AppConstants.accessiblePipelineDepartments(
@@ -3814,24 +3119,16 @@ class _ShotDialogState extends State<_ShotDialog> {
           : roleDepartments;
     }
 
-    final defaultDepartment =
-        s?.department ?? widget.controller.selectedDepartment;
-    if (defaultDepartment != null && defaultDepartment.isNotEmpty) {
-      // A shot may belong to multiple comma-separated departments.
-      _departments = defaultDepartment
-          .split(',')
-          .map((d) => d.trim())
-          .where((d) => d.isNotEmpty)
-          .where(_accessibleDepartments.contains)
-          .toSet();
+    if (_accessibleDepartments.contains(widget.department)) {
+      _departments = {widget.department};
     }
     if (_departments.isEmpty && _accessibleDepartments.isNotEmpty) {
       _departments = {_accessibleDepartments.first};
     }
-    _status = s?.status ?? AppConstants.shotStatuses[2];
-    _internalStatus = s?.internalStatus ?? '';
-    _levelOfShot = s?.levelOfShot ?? _levelOptions.first;
-    _complexity = s?.complexity ?? _complexityOptions.first;
+    _status = AppConstants.shotStatuses[2];
+    _internalStatus = '';
+    _levelOfShot = _levelOptions.first;
+    _complexity = _complexityOptions.first;
   }
 
   @override
@@ -3874,7 +3171,7 @@ class _ShotDialogState extends State<_ShotDialog> {
     const narrowWidth = 180.0;
 
     return AlertDialog(
-      title: Text(widget.shot == null ? 'New Shot' : 'Edit Shot'),
+      title: const Text('New Shot'),
       content: SizedBox(
         width: dialogWidth,
         child: Form(
@@ -4372,11 +3669,9 @@ class _ShotDialogState extends State<_ShotDialog> {
           : _fromPaint.text.trim(),
       'fromMm': _fromMm.text.trim().isEmpty ? null : _fromMm.text.trim(),
       'fromComp': _fromComp.text.trim().isEmpty ? null : _fromComp.text.trim(),
-      if (widget.shot == null) 'showId': widget.controller.selectedShowId,
+      'showId': widget.showId,
     };
-    final err = widget.shot == null
-        ? await widget.controller.createShot(body)
-        : await widget.controller.updateShot(widget.shot!.shotId, body);
+    final err = await widget.controller.createShot(body);
     if (!mounted) return;
     if (err == null) {
       Navigator.pop(context, true);
@@ -4392,1148 +3687,15 @@ class _ShotDialogState extends State<_ShotDialog> {
     BuildContext context,
     TextEditingController ctrl,
   ) async {
-    final dateStr = ctrl.text.trim();
-    DateTime initialDate = DateTime.now();
-    try {
-      if (dateStr.isNotEmpty) {
-        initialDate = DateTime.parse(dateStr);
-      }
-    } catch (_) {}
-
-    if (!mounted) return;
     final picked = await showDatePicker(
       context: context,
-      initialDate: initialDate,
-      firstDate: DateTime(2020),
-      lastDate: DateTime(2100),
+      initialDate: SheetValues.pickerInitialDate(ctrl.text),
+      firstDate: SheetValues.pickerFirstDate,
+      lastDate: SheetValues.pickerLastDate,
     );
     if (picked != null) {
       ctrl.text = _fmtDateInput(picked);
     }
-  }
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Project filter dialog data & widget
-// ─────────────────────────────────────────────────────────────────────────────
-
-class _ProjectFilterResult {
-  final String? department;
-  final String? clientId;
-  final String? showId;
-  final String shotId;
-  final String startFrame;
-  final String endFrame;
-  final String totalFrames;
-  final String allocationDate;
-  final String allocationEta;
-  final String startingDate;
-  final String completeDate;
-  final String clientEta;
-  final String dueDate;
-  final String dailyWip;
-  final String mandays;
-  final String consumedMandays;
-  final String savedMandays;
-  final String approvedVersion;
-  final String comments;
-  final String uploadedOn;
-  // Chip-based (multi-select)
-  final Set<String> coordinatorChips;
-  final Set<String> artistNameChips;
-  final Set<String> levelOfShotChips;
-  final Set<String> approvedByChips;
-  final Set<String> complexityChips;
-  final Set<String> statusChips;
-  final Set<String> internalStatusChips;
-  final Set<String> priorityChips;
-  final Set<String> fromRotoChips;
-  final Set<String> fromPaintChips;
-  final Set<String> fromMmChips;
-  final Set<String> fromCompChips;
-
-  const _ProjectFilterResult({
-    this.department,
-    this.clientId,
-    this.showId,
-    required this.shotId,
-    required this.startFrame,
-    required this.endFrame,
-    required this.totalFrames,
-    required this.allocationDate,
-    required this.allocationEta,
-    required this.startingDate,
-    required this.completeDate,
-    required this.clientEta,
-    required this.dueDate,
-    required this.dailyWip,
-    required this.mandays,
-    required this.consumedMandays,
-    required this.savedMandays,
-    required this.approvedVersion,
-    required this.comments,
-    required this.uploadedOn,
-    required this.coordinatorChips,
-    required this.artistNameChips,
-    required this.levelOfShotChips,
-    required this.approvedByChips,
-    required this.complexityChips,
-    required this.statusChips,
-    required this.internalStatusChips,
-    required this.priorityChips,
-    required this.fromRotoChips,
-    required this.fromPaintChips,
-    required this.fromMmChips,
-    required this.fromCompChips,
-  });
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Project filter dialog — chip-based multi-select for discrete fields,
-// text fields for freeform / numeric / date fields.
-// ─────────────────────────────────────────────────────────────────────────────
-
-class _ProjectFilterDialog extends StatefulWidget {
-  final ProjectController controller;
-  // Text fields
-  final String initialShotId;
-  final String initialStartFrame;
-  final String initialEndFrame;
-  final String initialTotalFrames;
-  final String initialAllocationDate;
-  final String initialAllocationEta;
-  final String initialStartingDate;
-  final String initialCompleteDate;
-  final String initialClientEta;
-  final String initialDueDate;
-  final String initialDailyWip;
-  final String initialMandays;
-  final String initialConsumedMandays;
-  final String initialSavedMandays;
-  final String initialApprovedVersion;
-  final String initialComments;
-  final String initialUploadedOn;
-  // Chip fields
-  final Set<String> initialCoordinatorChips;
-  final Set<String> initialArtistNameChips;
-  final Set<String> initialLevelOfShotChips;
-  final Set<String> initialApprovedByChips;
-  final Set<String> initialComplexityChips;
-  final Set<String> initialStatusChips;
-  final Set<String> initialInternalStatusChips;
-  final Set<String> initialPriorityChips;
-  final Set<String> initialFromRotoChips;
-  final Set<String> initialFromPaintChips;
-  final Set<String> initialFromMmChips;
-  final Set<String> initialFromCompChips;
-
-  const _ProjectFilterDialog({
-    required this.controller,
-    required this.initialShotId,
-    required this.initialStartFrame,
-    required this.initialEndFrame,
-    required this.initialTotalFrames,
-    required this.initialAllocationDate,
-    required this.initialAllocationEta,
-    required this.initialStartingDate,
-    required this.initialCompleteDate,
-    required this.initialClientEta,
-    required this.initialDueDate,
-    required this.initialDailyWip,
-    required this.initialMandays,
-    required this.initialConsumedMandays,
-    required this.initialSavedMandays,
-    required this.initialApprovedVersion,
-    required this.initialComments,
-    required this.initialUploadedOn,
-    required this.initialCoordinatorChips,
-    required this.initialArtistNameChips,
-    required this.initialLevelOfShotChips,
-    required this.initialApprovedByChips,
-    required this.initialComplexityChips,
-    required this.initialStatusChips,
-    required this.initialInternalStatusChips,
-    required this.initialPriorityChips,
-    required this.initialFromRotoChips,
-    required this.initialFromPaintChips,
-    required this.initialFromMmChips,
-    required this.initialFromCompChips,
-  });
-
-  @override
-  State<_ProjectFilterDialog> createState() => _ProjectFilterDialogState();
-}
-
-class _ProjectFilterDialogState extends State<_ProjectFilterDialog> {
-  late String? _selectedDept;
-  late String? _selectedClientId;
-  late String? _selectedShowId;
-
-  // ── Text controllers ──
-  late final Map<String, TextEditingController> _controllers;
-
-  // ── Chip selections (multi-select) ──
-  late Set<String> _coordinatorChips;
-  late Set<String> _artistNameChips;
-  late Set<String> _levelOfShotChips;
-  late Set<String> _approvedByChips;
-  late Set<String> _complexityChips;
-  late Set<String> _statusChips;
-  late Set<String> _internalStatusChips;
-  late Set<String> _priorityChips;
-  late Set<String> _fromRotoChips;
-  late Set<String> _fromPaintChips;
-  late Set<String> _fromMmChips;
-  late Set<String> _fromCompChips;
-
-  // ── Unique values extracted from loaded shots ──
-  List<String> _uniqueStatuses = [];
-  List<String> _uniqueInternalStatuses = [];
-  List<String> _uniqueCoordinators = [];
-  List<String> _uniqueArtists = [];
-  List<String> _uniqueLevels = [];
-  List<String> _uniqueComplexities = [];
-  List<String> _uniqueApprovers = [];
-  List<String> _uniquePriorities = [];
-  List<String> _uniqueFromRoto = [];
-  List<String> _uniqueFromPaint = [];
-  List<String> _uniqueFromMm = [];
-  List<String> _uniqueFromComp = [];
-
-  /// Shows a loader while unique values are being parsed from shot data.
-  bool _isLoadingValues = true;
-
-  /// When non-null a sub-page is shown inside the dialog instead of the main
-  /// ListTile list.  Values: 'status', 'internalStatus', 'personnel', 'classification',
-  /// 'crossDept', 'search'.
-  ///
-  /// Keep this list in sync with the tiles built in [_buildMainList] and the
-  /// cases handled by [_buildSubPageBody]; every key in [_controllers] must be
-  /// reachable from the 'search' sub-page or its filter UI would be dead.
-  String? _subPageKey;
-
-  @override
-  void initState() {
-    super.initState();
-    _selectedDept = widget.controller.selectedDepartment;
-    _selectedClientId = widget.controller.selectedClientId;
-    _selectedShowId = widget.controller.selectedShowId;
-
-    _controllers = {
-      'shotId': TextEditingController(text: widget.initialShotId),
-      'startFrame': TextEditingController(text: widget.initialStartFrame),
-      'endFrame': TextEditingController(text: widget.initialEndFrame),
-      'totalFrames': TextEditingController(text: widget.initialTotalFrames),
-      'allocationDate': TextEditingController(
-        text: widget.initialAllocationDate,
-      ),
-      'allocationEta': TextEditingController(text: widget.initialAllocationEta),
-      'startingDate': TextEditingController(text: widget.initialStartingDate),
-      'completeDate': TextEditingController(text: widget.initialCompleteDate),
-      'clientEta': TextEditingController(text: widget.initialClientEta),
-      'dueDate': TextEditingController(text: widget.initialDueDate),
-      'dailyWip': TextEditingController(text: widget.initialDailyWip),
-      'mandays': TextEditingController(text: widget.initialMandays),
-      'consumedMandays': TextEditingController(
-        text: widget.initialConsumedMandays,
-      ),
-      'savedMandays': TextEditingController(text: widget.initialSavedMandays),
-      'approvedVersion': TextEditingController(
-        text: widget.initialApprovedVersion,
-      ),
-      'comments': TextEditingController(text: widget.initialComments),
-      'uploadedOn': TextEditingController(text: widget.initialUploadedOn),
-    };
-
-    _coordinatorChips = Set<String>.from(widget.initialCoordinatorChips);
-    _artistNameChips = Set<String>.from(widget.initialArtistNameChips);
-    _levelOfShotChips = Set<String>.from(widget.initialLevelOfShotChips);
-    _approvedByChips = Set<String>.from(widget.initialApprovedByChips);
-    _complexityChips = Set<String>.from(widget.initialComplexityChips);
-    _statusChips = Set<String>.from(widget.initialStatusChips);
-    _internalStatusChips = Set<String>.from(widget.initialInternalStatusChips);
-    _priorityChips = Set<String>.from(widget.initialPriorityChips);
-    _fromRotoChips = Set<String>.from(widget.initialFromRotoChips);
-    _fromPaintChips = Set<String>.from(widget.initialFromPaintChips);
-    _fromMmChips = Set<String>.from(widget.initialFromMmChips);
-    _fromCompChips = Set<String>.from(widget.initialFromCompChips);
-
-    // Defer computation so the loader is visible while parsing shot data.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _computeUniqueValues();
-    });
-  }
-
-  void _computeUniqueValues() {
-    final shots = widget.controller.shots;
-    Set<String> uq(String? Function(ShotModel) fn) => shots
-        .map((s) => (fn(s) ?? '').trim())
-        .where((v) => v.isNotEmpty)
-        .toSet();
-
-    _uniqueStatuses = _dedupeSorted([
-      ...AppConstants.shotStatuses.where(AppConstants.isProjectListingStatus),
-      ...uq((s) => s.status),
-    ]);
-    _uniqueInternalStatuses = _dedupeSorted([
-      ...AppConstants.shotStatuses,
-      ...uq((s) => s.internalStatus),
-    ]);
-    _uniqueCoordinators = _sorted(uq((s) => s.coordinator));
-    _uniqueArtists = _sorted(uq((s) => s.artistName));
-    _uniqueLevels = _sorted(uq((s) => s.levelOfShot));
-    _uniqueComplexities = _sorted(uq((s) => s.complexity));
-    _uniqueApprovers = _sorted(uq((s) => s.approvedBy));
-    _uniquePriorities = _dedupeSorted([
-      ..._priorityOptions,
-      ...uq((s) => s.priority),
-    ]);
-    _uniqueFromRoto = _sorted(uq((s) => s.fromRoto));
-    _uniqueFromPaint = _sorted(uq((s) => s.fromPaint));
-    _uniqueFromMm = _sorted(uq((s) => s.fromMm));
-    _uniqueFromComp = _sorted(uq((s) => s.fromComp));
-
-    if (mounted) {
-      setState(() => _isLoadingValues = false);
-    }
-  }
-
-  List<String> _sorted(Set<String> s) => s.toList()..sort();
-  List<String> _dedupeSorted(List<String> items) {
-    final seen = <String>{};
-    return items.where(seen.add).toList();
-  }
-
-  @override
-  void dispose() {
-    for (final c in _controllers.values) {
-      c.dispose();
-    }
-    _subSearchCtrl.dispose();
-    super.dispose();
-  }
-
-  void _clearAll() {
-    setState(() {
-      _selectedDept = ProjectController.allOption;
-      _selectedClientId = ProjectController.allOption;
-      _selectedShowId = ProjectController.allOption;
-      for (final c in _controllers.values) {
-        c.clear();
-      }
-      _coordinatorChips.clear();
-      _artistNameChips.clear();
-      _levelOfShotChips.clear();
-      _approvedByChips.clear();
-      _complexityChips.clear();
-      _statusChips.clear();
-      _internalStatusChips.clear();
-      _priorityChips.clear();
-      _fromRotoChips.clear();
-      _fromPaintChips.clear();
-      _fromMmChips.clear();
-      _fromCompChips.clear();
-    });
-  }
-
-  /// Number of freeform Search sub-page fields that currently hold a value.
-  int get _textFilterCount {
-    var count = 0;
-    for (final c in _controllers.values) {
-      if (c.text.trim().isNotEmpty) count++;
-    }
-    return count;
-  }
-
-  void _apply() {
-    Navigator.pop(
-      context,
-      _ProjectFilterResult(
-        department: _selectedDept != widget.controller.selectedDepartment
-            ? _selectedDept
-            : null,
-        clientId: _selectedClientId != widget.controller.selectedClientId
-            ? _selectedClientId
-            : null,
-        showId: _selectedShowId != widget.controller.selectedShowId
-            ? _selectedShowId
-            : null,
-        shotId: _controllers['shotId']!.text,
-        startFrame: _controllers['startFrame']!.text,
-        endFrame: _controllers['endFrame']!.text,
-        totalFrames: _controllers['totalFrames']!.text,
-        allocationDate: _controllers['allocationDate']!.text,
-        allocationEta: _controllers['allocationEta']!.text,
-        startingDate: _controllers['startingDate']!.text,
-        completeDate: _controllers['completeDate']!.text,
-        clientEta: _controllers['clientEta']!.text,
-        dueDate: _controllers['dueDate']!.text,
-        dailyWip: _controllers['dailyWip']!.text,
-        mandays: _controllers['mandays']!.text,
-        consumedMandays: _controllers['consumedMandays']!.text,
-        savedMandays: _controllers['savedMandays']!.text,
-        approvedVersion: _controllers['approvedVersion']!.text,
-        comments: _controllers['comments']!.text,
-        uploadedOn: _controllers['uploadedOn']!.text,
-        coordinatorChips: _coordinatorChips,
-        artistNameChips: _artistNameChips,
-        levelOfShotChips: _levelOfShotChips,
-        approvedByChips: _approvedByChips,
-        complexityChips: _complexityChips,
-        statusChips: _statusChips,
-        internalStatusChips: _internalStatusChips,
-        priorityChips: _priorityChips,
-        fromRotoChips: _fromRotoChips,
-        fromPaintChips: _fromPaintChips,
-        fromMmChips: _fromMmChips,
-        fromCompChips: _fromCompChips,
-      ),
-    );
-  }
-
-  String _clientName(String clientId) {
-    if (clientId == ProjectController.allOption) return clientId;
-    try {
-      return widget.controller.clients
-          .firstWhere((c) => c.clientId == clientId)
-          .clientName;
-    } catch (_) {
-      return clientId;
-    }
-  }
-
-  String _showName(String showId) {
-    if (showId == ProjectController.allOption) return showId;
-    try {
-      return widget.controller.shows
-          .firstWhere((s) => s.showId == showId)
-          .showName;
-    } catch (_) {
-      return showId;
-    }
-  }
-
-  // ─────────────────────────────────────────────────────────────────────────
-  // Build — flat ListTile list with inline sub-page switching
-  // ─────────────────────────────────────────────────────────────────────────
-
-  // ── Sub-page title / subtitle lookup ──
-  String get _subPageTitle {
-    switch (_subPageKey) {
-      case 'status':
-        return 'Client Status';
-      case 'internalStatus':
-        return 'Internal Status';
-      case 'personnel':
-        return 'Personnel';
-      case 'classification':
-        return 'Classification';
-      case 'crossDept':
-        return 'Cross-Department';
-      case 'search':
-        return 'Search';
-      default:
-        return 'Filter Projects';
-    }
-  }
-
-  String get _subPageSubtitle {
-    switch (_subPageKey) {
-      case 'status':
-        return 'Filter by client status';
-      case 'internalStatus':
-        return 'Filter by internal status';
-      case 'personnel':
-        return 'Filter by coordinator, artist & approver';
-      case 'classification':
-        return 'Filter by level of shot & complexity';
-      case 'crossDept':
-        return 'Filter by cross-department work notes';
-      case 'search':
-        return 'Shot ID, frames, ETA / dates & numbers';
-      default:
-        return '';
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final availableWidth = MediaQuery.of(context).size.width;
-    final dialogWidth = availableWidth < 600 ? availableWidth * 0.92 : 560.0;
-
-    final showSubPage = _subPageKey != null;
-
-    return AlertDialog(
-      title: Row(
-        children: [
-          if (showSubPage)
-            IconButton(
-              icon: Icon(
-                Icons.arrow_back,
-                size: SizeConfig.iconSize(context, 18),
-              ),
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(),
-              onPressed: () => setState(() => _subPageKey = null),
-            ),
-          if (showSubPage) SizedBox(width: SizeConfig.scaleWidth(context, 8)),
-          Expanded(
-            child: Text(
-              showSubPage ? _subPageTitle : 'Filter Projects',
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-          if (!showSubPage) ...[
-            const Spacer(),
-            TextButton(onPressed: _clearAll, child: const Text('Clear All')),
-          ],
-        ],
-      ),
-      content: SingleChildScrollView(
-        child: SizedBox(
-          width: dialogWidth,
-          height: showSubPage ? SizeConfig.scaleHeight(context, 400) : null,
-          child: _isLoadingValues
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 48),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const CircularProgressIndicator(
-                          color: AppColors.brandGreen,
-                        ),
-                        const SizedBox(height: 16),
-                        Text(
-                          'Parsing filter values…',
-                          style: TextStyle(
-                            fontSize: SizeConfig.fontSize(context, 13),
-                            color: Colors.white70,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                )
-              : showSubPage
-              ? _buildSubPageBody()
-              : _buildMainList(),
-        ),
-      ),
-      actions: [
-        OutlinedButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        ElevatedButton(
-          onPressed: _apply,
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.brandGreen,
-            foregroundColor: Colors.white,
-          ),
-          child: const Text('Apply'),
-        ),
-      ],
-    );
-  }
-
-  /// Main ListTile list (when no sub-page is open).
-  Widget _buildMainList() {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // ── Data Source (inline single-select chips) ──
-        _labeledChipRow(
-          'Department',
-          [ProjectController.allOption, ...widget.controller.departments],
-          _selectedDept,
-          (v) => setState(() => _selectedDept = v),
-        ),
-        SizedBox(height: SizeConfig.scaleHeight(context, 8)),
-        _labeledChipRow(
-          'Client',
-          [
-            ProjectController.allOption,
-            ...widget.controller.clients.map((c) => c.clientId),
-          ],
-          _selectedClientId,
-          (v) => setState(() => _selectedClientId = v),
-          labelFn: _clientName,
-        ),
-        SizedBox(height: SizeConfig.scaleHeight(context, 8)),
-        _labeledChipRow(
-          'Show',
-          [
-            ProjectController.allOption,
-            ...widget.controller.shows.map((s) => s.showId),
-          ],
-          _selectedShowId,
-          (v) => setState(() => _selectedShowId = v),
-          labelFn: _showName,
-        ),
-        const Divider(height: 24),
-
-        // ── Client Status / Internal Status ──
-        _filterListTile(
-          'Client Status',
-          subtitle: _statusChips.isEmpty
-              ? null
-              : '${_statusChips.length} selected',
-          activeCount: _statusChips.length,
-          onTap: () => setState(() => _subPageKey = 'status'),
-        ),
-        _filterListTile(
-          'Internal Status',
-          subtitle: _internalStatusChips.isEmpty
-              ? null
-              : '${_internalStatusChips.length} selected',
-          activeCount: _internalStatusChips.length,
-          onTap: () => setState(() => _subPageKey = 'internalStatus'),
-        ),
-
-        // ── Personnel ──
-        _filterListTile(
-          'Personnel',
-          subtitle: _personnelSummary,
-          activeCount:
-              _coordinatorChips.length +
-              _artistNameChips.length +
-              _approvedByChips.length,
-          onTap: () => setState(() => _subPageKey = 'personnel'),
-        ),
-
-        // ── Classification ──
-        _filterListTile(
-          'Classification',
-          subtitle: _classificationSummary,
-          activeCount:
-              _levelOfShotChips.length +
-              _complexityChips.length +
-              _priorityChips.length,
-          onTap: () => setState(() => _subPageKey = 'classification'),
-        ),
-
-        // ── Cross-Department ──
-        _filterListTile(
-          'Cross-Department',
-          subtitle: _crossDeptSummary,
-          activeCount:
-              _fromRotoChips.length +
-              _fromPaintChips.length +
-              _fromMmChips.length +
-              _fromCompChips.length,
-          onTap: () => setState(() => _subPageKey = 'crossDept'),
-        ),
-
-        // ── Search (freeform text / ETA / date / number columns) ──
-        // Mirrors the Production module's Search sub-page so every column
-        // that has no chip list (Allocation ETA, Client ETA, Due Date, …)
-        // stays filterable.
-        _filterListTile(
-          'Search',
-          subtitle: 'Shot ID, frames, ETA / dates & numbers',
-          activeCount: _textFilterCount,
-          hasText: _textFilterCount > 0,
-          onTap: () => setState(() => _subPageKey = 'search'),
-        ),
-      ],
-    );
-  }
-
-  /// Builds the inline sub-page body based on [_subPageKey].
-  Widget _buildSubPageBody() {
-    switch (_subPageKey) {
-      case 'status':
-        return _buildChipSubPageBody([
-          _ChipFieldGroup(
-            label: 'Client Status',
-            allItems: _uniqueStatuses,
-            selected: _statusChips,
-            onChanged: (v) => setState(() => _statusChips = v),
-          ),
-        ]);
-      case 'internalStatus':
-        return _buildChipSubPageBody([
-          _ChipFieldGroup(
-            label: 'Internal Status',
-            allItems: _uniqueInternalStatuses,
-            selected: _internalStatusChips,
-            onChanged: (v) => setState(() => _internalStatusChips = v),
-          ),
-        ]);
-      case 'personnel':
-        return _buildChipSubPageBody([
-          _ChipFieldGroup(
-            label: 'Coordinator',
-            allItems: _uniqueCoordinators,
-            selected: _coordinatorChips,
-            onChanged: (v) => setState(() => _coordinatorChips = v),
-          ),
-          _ChipFieldGroup(
-            label: 'Artist Name',
-            allItems: _uniqueArtists,
-            selected: _artistNameChips,
-            onChanged: (v) => setState(() => _artistNameChips = v),
-          ),
-          _ChipFieldGroup(
-            label: 'Approved By',
-            allItems: _uniqueApprovers,
-            selected: _approvedByChips,
-            onChanged: (v) => setState(() => _approvedByChips = v),
-          ),
-        ]);
-      case 'classification':
-        return _buildChipSubPageBody([
-          _ChipFieldGroup(
-            label: 'Level of Shot',
-            allItems: _uniqueLevels,
-            selected: _levelOfShotChips,
-            onChanged: (v) => setState(() => _levelOfShotChips = v),
-          ),
-          _ChipFieldGroup(
-            label: 'Complexity',
-            allItems: _uniqueComplexities,
-            selected: _complexityChips,
-            onChanged: (v) => setState(() => _complexityChips = v),
-          ),
-          _ChipFieldGroup(
-            label: 'Priority',
-            allItems: _uniquePriorities,
-            selected: _priorityChips,
-            onChanged: (v) => setState(() => _priorityChips = v),
-          ),
-        ]);
-      case 'crossDept':
-        return _buildChipSubPageBody([
-          _ChipFieldGroup(
-            label: 'From Roto',
-            allItems: _uniqueFromRoto,
-            selected: _fromRotoChips,
-            onChanged: (v) => setState(() => _fromRotoChips = v),
-          ),
-          _ChipFieldGroup(
-            label: 'From Paint',
-            allItems: _uniqueFromPaint,
-            selected: _fromPaintChips,
-            onChanged: (v) => setState(() => _fromPaintChips = v),
-          ),
-          _ChipFieldGroup(
-            label: 'From MM',
-            allItems: _uniqueFromMm,
-            selected: _fromMmChips,
-            onChanged: (v) => setState(() => _fromMmChips = v),
-          ),
-          _ChipFieldGroup(
-            label: 'From Comp',
-            allItems: _uniqueFromComp,
-            selected: _fromCompChips,
-            onChanged: (v) => setState(() => _fromCompChips = v),
-          ),
-        ]);
-
-      // Freeform Search — same single-page pattern as the Production filter
-      // dialog's Search page: every text / ETA / date / number column is a
-      // case-insensitive substring filter.
-      case 'search':
-        return _buildSearchBody();
-
-      default:
-        return const SizedBox.shrink();
-    }
-  }
-
-  /// Freeform fields shown on the Search sub-page, in grid-column order.
-  static const List<(String, String)> _searchFields = [
-    ('shotId', 'Shot ID'),
-    ('startFrame', 'Start Frame'),
-    ('endFrame', 'End Frame'),
-    ('totalFrames', 'Total Frames'),
-    ('allocationDate', 'Allocation Date'),
-    ('allocationEta', 'Allocation ETA'),
-    ('startingDate', 'Starting Date'),
-    ('completeDate', 'Complete Date'),
-    ('clientEta', 'Client ETA'),
-    ('dueDate', 'Due Date'),
-    ('dailyWip', 'Daily WIP %'),
-    ('mandays', 'Mandays'),
-    ('consumedMandays', 'Consumed Mandays'),
-    ('savedMandays', 'Saved Mandays'),
-    ('approvedVersion', 'Approved Version'),
-    ('comments', 'Comments'),
-    ('uploadedOn', 'Uploaded on'),
-  ];
-
-  Widget _buildSearchBody() {
-    return SingleChildScrollView(
-      padding: EdgeInsets.symmetric(
-        horizontal: SizeConfig.scaleWidth(context, 4),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            'Type part of any value — rows match as a case-insensitive '
-            'substring.',
-            style: TextStyle(
-              fontSize: SizeConfig.fontSize(context, 12),
-              color: Colors.white54,
-            ),
-          ),
-          SizedBox(height: SizeConfig.scaleHeight(context, 12)),
-          for (final (key, label) in _searchFields) ...[
-            TextField(
-              controller: _controllers[key],
-              style: TextStyle(fontSize: SizeConfig.fontSize(context, 13)),
-              decoration: InputDecoration(
-                labelText: label,
-                isDense: true,
-                border: const OutlineInputBorder(),
-              ),
-            ),
-            SizedBox(height: SizeConfig.scaleHeight(context, 10)),
-          ],
-        ],
-      ),
-    );
-  }
-
-  // ── Searchable chip-grid sub-page body ──
-  final _subSearchCtrl = TextEditingController();
-  String _subQuery = '';
-
-  List<String> _filteredItems(List<String> items) {
-    if (_subQuery.isEmpty) return items;
-    final q = _subQuery.toLowerCase();
-    return items.where((i) => i.toLowerCase().contains(q)).toList();
-  }
-
-  Widget _buildChipSubPageBody(List<_ChipFieldGroup> groups) {
-    return SingleChildScrollView(
-      padding: EdgeInsets.symmetric(
-        horizontal: SizeConfig.scaleWidth(context, 4),
-        vertical: SizeConfig.scaleWidth(context, 4),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // Search bar
-          Padding(
-            padding: EdgeInsets.fromLTRB(
-              0,
-              0,
-              0,
-              SizeConfig.scaleHeight(context, 4),
-            ),
-            child: TextField(
-              controller: _subSearchCtrl,
-              decoration: InputDecoration(
-                hintText: 'Search…',
-                prefixIcon: Icon(
-                  Icons.search,
-                  size: SizeConfig.iconSize(context, 20),
-                ),
-                suffixIcon: _subQuery.isNotEmpty
-                    ? IconButton(
-                        icon: Icon(
-                          Icons.clear,
-                          size: SizeConfig.iconSize(context, 18),
-                        ),
-                        onPressed: () {
-                          _subSearchCtrl.clear();
-                          setState(() => _subQuery = '');
-                        },
-                      )
-                    : null,
-                isDense: true,
-                contentPadding: EdgeInsets.symmetric(
-                  horizontal: SizeConfig.scaleWidth(context, 10),
-                  vertical: SizeConfig.scaleWidth(context, 10),
-                ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(
-                    SizeConfig.scaleWidth(context, 2),
-                  ),
-                ),
-                filled: true,
-                fillColor: Colors.white.withValues(alpha: 0.05),
-              ),
-              style: TextStyle(fontSize: SizeConfig.fontSize(context, 13)),
-              onChanged: (v) => setState(() => _subQuery = v.trim()),
-            ),
-          ),
-          Text(
-            _subPageSubtitle,
-            style: TextStyle(
-              fontSize: SizeConfig.fontSize(context, 11),
-              color: Colors.white54,
-            ),
-          ),
-          const Divider(),
-          for (final group in groups) ...[
-            _buildGroupHeader(group),
-            SizedBox(height: SizeConfig.scaleHeight(context, 4)),
-            _buildChipGridInline(
-              _filteredItems(group.allItems),
-              group.selected,
-              group.onChanged,
-            ),
-            SizedBox(height: SizeConfig.scaleHeight(context, 14)),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildGroupHeader(_ChipFieldGroup group) {
-    return Padding(
-      padding: EdgeInsets.symmetric(
-        horizontal: SizeConfig.scaleWidth(context, 4),
-      ),
-      child: Text(
-        '${group.label}  (${group.selected.length} selected)',
-        style: TextStyle(
-          fontSize: SizeConfig.fontSize(context, 12),
-          fontWeight: FontWeight.w600,
-          color: group.selected.isNotEmpty
-              ? AppColors.brandGreen
-              : Colors.white70,
-        ),
-      ),
-    );
-  }
-
-  Widget _buildChipGridInline(
-    List<String> items,
-    Set<String> selected,
-    ValueChanged<Set<String>> onChanged,
-  ) {
-    if (items.isEmpty) {
-      return Padding(
-        padding: EdgeInsets.symmetric(
-          horizontal: SizeConfig.scaleWidth(context, 4),
-          vertical: SizeConfig.scaleHeight(context, 8),
-        ),
-        child: Text(
-          'No matching values',
-          style: TextStyle(
-            fontSize: SizeConfig.fontSize(context, 11),
-            color: Colors.white38,
-          ),
-        ),
-      );
-    }
-    return Wrap(
-      spacing: SizeConfig.scaleWidth(context, 4),
-      runSpacing: SizeConfig.scaleWidth(context, 4),
-      children: items.map((item) {
-        final isSelected = selected.contains(item);
-        return FilterChip(
-          label: Text(
-            item,
-            style: TextStyle(
-              fontSize: SizeConfig.fontSize(context, 11),
-              color: isSelected ? Colors.white : null,
-            ),
-          ),
-          selected: isSelected,
-          onSelected: (checked) {
-            final updated = Set<String>.from(selected);
-            if (checked) {
-              updated.add(item);
-            } else {
-              updated.remove(item);
-            }
-            onChanged(updated);
-            setState(() {}); // refresh header counts
-          },
-          selectedColor: AppColors.brandGreen,
-          checkmarkColor: Colors.white,
-          side: BorderSide(
-            color: isSelected
-                ? AppColors.brandGreen
-                : Colors.white.withValues(alpha: 0.2),
-          ),
-          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          visualDensity: VisualDensity.compact,
-        );
-      }).toList(),
-    );
-  }
-
-  // ─────────────────────────────────────────────────────────────────────────
-  // Summary getters for ListTile subtitles
-  // ─────────────────────────────────────────────────────────────────────────
-
-  String? get _personnelSummary {
-    final parts = <String>[];
-    if (_coordinatorChips.isNotEmpty) {
-      parts.add('Coordinator (${_coordinatorChips.length})');
-    }
-    if (_artistNameChips.isNotEmpty) {
-      parts.add('Artist (${_artistNameChips.length})');
-    }
-    if (_approvedByChips.isNotEmpty) {
-      parts.add('Approver (${_approvedByChips.length})');
-    }
-    return parts.isEmpty ? null : parts.join(', ');
-  }
-
-  String? get _classificationSummary {
-    final parts = <String>[];
-    if (_levelOfShotChips.isNotEmpty) {
-      parts.add('Level (${_levelOfShotChips.length})');
-    }
-    if (_complexityChips.isNotEmpty) {
-      parts.add('Complexity (${_complexityChips.length})');
-    }
-    if (_priorityChips.isNotEmpty) {
-      parts.add('Priority (${_priorityChips.length})');
-    }
-    return parts.isEmpty ? null : parts.join(', ');
-  }
-
-  String? get _crossDeptSummary {
-    final parts = <String>[];
-    if (_fromRotoChips.isNotEmpty) parts.add('Roto (${_fromRotoChips.length})');
-    if (_fromPaintChips.isNotEmpty) {
-      parts.add('Paint (${_fromPaintChips.length})');
-    }
-    if (_fromMmChips.isNotEmpty) parts.add('MM (${_fromMmChips.length})');
-    if (_fromCompChips.isNotEmpty) {
-      parts.add('Comp (${_fromCompChips.length})');
-    }
-    return parts.isEmpty ? null : parts.join(', ');
-  }
-
-  // ─────────────────────────────────────────────────────────────────────────
-  // Widget helpers
-  // ─────────────────────────────────────────────────────────────────────────
-
-  Widget _filterListTile(
-    String title, {
-    String? subtitle,
-    int activeCount = 0,
-    bool hasText = false,
-    VoidCallback? onTap,
-  }) {
-    final hasActive = activeCount > 0 || hasText;
-    return ListTile(
-      contentPadding: EdgeInsets.symmetric(
-        horizontal: SizeConfig.scaleWidth(context, 4),
-      ),
-      visualDensity: VisualDensity.compact,
-      title: Text(
-        title,
-        style: TextStyle(
-          fontWeight: FontWeight.w600,
-          fontSize: SizeConfig.fontSize(context, 14),
-          color: hasActive ? AppColors.brandGreen : null,
-        ),
-      ),
-      subtitle: subtitle != null
-          ? Text(
-              subtitle,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: SizeConfig.fontSize(context, 12),
-                color: hasActive ? AppColors.brandGreen : Colors.white54,
-              ),
-            )
-          : null,
-      trailing: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (activeCount > 0)
-            Container(
-              padding: EdgeInsets.symmetric(
-                horizontal: SizeConfig.scaleWidth(context, 8),
-                vertical: SizeConfig.scaleHeight(context, 2),
-              ),
-              decoration: BoxDecoration(
-                color: AppColors.brandGreen,
-                borderRadius: BorderRadius.circular(
-                  SizeConfig.scaleWidth(context, 10),
-                ),
-              ),
-              child: Text(
-                '$activeCount',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: SizeConfig.fontSize(context, 11),
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ),
-          SizedBox(width: SizeConfig.scaleWidth(context, 4)),
-          Icon(Icons.chevron_right, size: SizeConfig.iconSize(context, 20)),
-        ],
-      ),
-      onTap: onTap,
-    );
-  }
-
-  Widget _labeledChipRow(
-    String label,
-    List<String> items,
-    String? selected,
-    ValueChanged<String> onSelect, {
-    String Function(String)? labelFn,
-  }) {
-    return Padding(
-      padding: EdgeInsets.symmetric(
-        horizontal: SizeConfig.scaleWidth(context, 4),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: SizeConfig.fontSize(context, 12),
-              fontWeight: FontWeight.w500,
-            ),
-          ),
-          SizedBox(height: SizeConfig.scaleHeight(context, 4)),
-          Wrap(
-            spacing: 4,
-            runSpacing: 4,
-            children: items.map((item) {
-              final isSelected = item == selected;
-              final display = labelFn != null ? labelFn(item) : item;
-              return Padding(
-                padding: const EdgeInsets.all(3),
-                child: FilterChip(
-                  label: Text(
-                    display,
-                    style: TextStyle(
-                      fontSize: SizeConfig.fontSize(context, 11),
-                      color: isSelected ? Colors.white : null,
-                    ),
-                  ),
-                  avatar: null,
-                  showCheckmark: false,
-                  selected: isSelected,
-                  onSelected: (_) => onSelect(item),
-                  selectedColor: AppColors.brandGreen,
-                  checkmarkColor: Colors.white,
-                  side: BorderSide(
-                    color: isSelected
-                        ? AppColors.brandGreen
-                        : Colors.white.withValues(alpha: 0.2),
-                  ),
-                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  visualDensity: VisualDensity.compact,
-                ),
-              );
-            }).toList(),
-          ),
-        ],
-      ),
-    );
   }
 }
 
@@ -5546,11 +3708,22 @@ class _ImportTargetResult {
 }
 
 /// Asks the user which show (and optionally department) imported rows should
-/// be written to when the toolbar filter is left on "All".
+/// be written to.
 class _ImportTargetDialog extends StatefulWidget {
   final ProjectController controller;
 
-  const _ImportTargetDialog({required this.controller});
+  final String title;
+
+  /// Show and department picked at first, when they exist.
+  final String showName;
+  final String? department;
+
+  const _ImportTargetDialog({
+    required this.controller,
+    required this.title,
+    required this.showName,
+    required this.department,
+  });
 
   @override
   State<_ImportTargetDialog> createState() => _ImportTargetDialogState();
@@ -5568,17 +3741,13 @@ class _ImportTargetDialogState extends State<_ImportTargetDialog> {
   void initState() {
     super.initState();
     final shows = widget.controller.shows;
-    final curShow = widget.controller.selectedShowId;
-    final hasSpecificShow =
-        curShow != null &&
-        curShow != ProjectController.allOption &&
-        shows.any((s) => s.showId == curShow);
-    _showId = hasSpecificShow
-        ? curShow
-        : (shows.isEmpty ? null : shows.first.showId);
-    final curDept = widget.controller.selectedDepartment;
-    _department = (curDept != null && curDept != ProjectController.allOption)
-        ? curDept
+    _showId =
+        (shows.where((s) => s.showName == widget.showName).firstOrNull ??
+                shows.firstOrNull)
+            ?.showId;
+    final own = widget.department;
+    _department = widget.controller.departments.contains(own)
+        ? own!
         : _deptFromFile;
   }
 
@@ -5597,7 +3766,7 @@ class _ImportTargetDialogState extends State<_ImportTargetDialog> {
     final shows = widget.controller.shows;
     final departments = widget.controller.departments;
     return AlertDialog(
-      title: const Text('Import Target'),
+      title: Text(widget.title),
       content: SizedBox(
         width: SizeConfig.scaleWidth(context, 400),
         child: Column(
@@ -5605,8 +3774,8 @@ class _ImportTargetDialogState extends State<_ImportTargetDialog> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             const Text(
-              'The toolbar filter is on "All" — pick the show the imported '
-              'rows should be saved to:',
+              'These shots go to the Tasks page. The Projects grid lists the '
+              'shots of Production Management.',
               style: TextStyle(fontSize: 13),
             ),
             SizedBox(height: SizeConfig.scaleHeight(context, 12)),

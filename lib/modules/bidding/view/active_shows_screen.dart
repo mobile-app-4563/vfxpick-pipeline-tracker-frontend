@@ -142,8 +142,8 @@ class _ActiveShowsScreenState extends State<ActiveShowsScreen> {
     );
   }
 
-  /// The three totals, right-aligned above the table. They count every row
-  /// that passes the filters, on all pages.
+  /// The department table with the three totals at its right. They count
+  /// every row that passes the filters, on all pages.
   Widget _summaryCards(BiddingController controller) {
     // Nothing to show yet (first load) or the request failed.
     final known =
@@ -169,21 +169,120 @@ class _ActiveShowsScreenState extends State<ActiveShowsScreen> {
         iconColor: GridPalette.warning,
       ),
     ];
+    Widget totals(double maxWidth, {required bool stacked}) => Wrap(
+      direction: stacked ? Axis.vertical : Axis.horizontal,
+      spacing: 12,
+      runSpacing: 12,
+      children: [
+        for (final card in cards)
+          SizedBox(width: maxWidth < 220 ? maxWidth : 210, child: card),
+      ],
+    );
     return LayoutBuilder(
       builder: (context, constraints) {
-        final width = constraints.maxWidth < 220 ? constraints.maxWidth : 210.0;
-        return Align(
-          alignment: Alignment.centerRight,
-          child: Wrap(
-            alignment: WrapAlignment.end,
-            spacing: 12,
-            runSpacing: 12,
+        final max = constraints.maxWidth;
+        if (max < 860) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              for (final card in cards) SizedBox(width: width, child: card),
+              _departmentTable(controller, known: known),
+              const SizedBox(height: 12),
+              totals(max, stacked: false),
             ],
-          ),
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(child: _departmentTable(controller, known: known)),
+            const SizedBox(width: 14),
+            totals(210, stacked: true),
+          ],
         );
       },
+    );
+  }
+
+  static const List<String> _departments = [
+    'ROTO', 'PAINT', 'MM', 'COMP', 'CGI', //
+  ];
+
+  /// Shows, man-days and the next ETA per department, over every row that
+  /// passes the filters.
+  Widget _departmentTable(BiddingController controller, {required bool known}) {
+    final byName = {
+      for (final d in controller.activeDepartments) '${d['department']}': d,
+    };
+    String shows(Map<String, dynamic>? d) => '${d?['totalShows'] ?? 0}';
+    String mandays(Map<String, dynamic>? d) {
+      final n = num.tryParse('${d?['mandays'] ?? 0}') ?? 0;
+      return n == n.roundToDouble() ? '${n.toInt()}' : n.toStringAsFixed(2);
+    }
+
+    String eta(Map<String, dynamic>? d) {
+      final date = DateTime.tryParse('${d?['eta'] ?? ''}');
+      return date == null ? '—' : displayDate(date);
+    }
+
+    Widget cell(String text, {bool head = false, bool first = false}) =>
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 13),
+          child: Text(
+            text,
+            textAlign: first ? TextAlign.left : TextAlign.center,
+            style: TextStyle(
+              fontSize: head ? 12 : 13.5,
+              fontWeight: head || first ? FontWeight.w700 : FontWeight.w500,
+              color: head || first ? GridPalette.muted : GridPalette.text,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        );
+    TableRow line(String label, String Function(Map<String, dynamic>?) value) =>
+        TableRow(
+          children: [
+            cell(label, first: true),
+            for (final d in _departments) cell(known ? value(byName[d]) : '—'),
+          ],
+        );
+    return SectionCard(
+      title: 'By department',
+      subtitle: 'ETA is the earliest one still open',
+      icon: Icons.groups_outlined,
+      padding: const EdgeInsets.all(12),
+      child: LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minWidth: constraints.maxWidth < 620 ? 620 : constraints.maxWidth,
+              maxWidth: constraints.maxWidth < 620 ? 620 : constraints.maxWidth,
+            ),
+            child: Table(
+              columnWidths: const {0: FixedColumnWidth(132)},
+              defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+              border: TableBorder.all(
+                color: GridPalette.border,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              children: [
+                TableRow(
+                  decoration: const BoxDecoration(
+                    color: GridPalette.surfaceHigh,
+                  ),
+                  children: [
+                    cell('', head: true),
+                    for (final d in _departments) cell(d, head: true),
+                  ],
+                ),
+                line('TOTAL SHOWS', shows),
+                line('MAN DAYS', mandays),
+                line('ETA', eta),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 

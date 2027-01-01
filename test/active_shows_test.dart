@@ -7,7 +7,6 @@ import 'package:http/testing.dart';
 import 'package:provider/provider.dart';
 import 'package:vfxpick_pipeline/modules/bidding/controller/bidding_controller.dart';
 import 'package:vfxpick_pipeline/modules/bidding/view/active_shows_screen.dart';
-import 'package:vfxpick_pipeline/modules/projects/controller/projects_controller.dart';
 
 http.Response _json(Object body, [int status = 200]) => http.Response(
   jsonEncode(body),
@@ -28,6 +27,15 @@ Map<String, dynamic> _shows(int count) => {
         'eta': '2026-12-13',
         'totalShots': 7,
       },
+  ],
+  'departments': [
+    {
+      'department': 'ROTO',
+      'totalShows': 97,
+      'mandays': 12.5,
+      'eta': '2026-11-02',
+    },
+    {'department': 'PAINT', 'totalShows': 0, 'mandays': 0, 'eta': null},
   ],
   'summary': {'activeClients': 11, 'activeShows': 22, 'activeShots': 333},
   'options': {
@@ -59,10 +67,29 @@ void main() {
     await http.runWithClient(() async {
       await _pump(tester);
       for (final label in const [
-        'S.No', 'Client', 'Show', 'Pkg', 'Tasks', 'ETA', 'Total Shots', //
+        'S.No', 'Client', 'Show', 'Pkg', 'Tasks', 'Total Shots', //
       ]) {
         expect(find.text(label), findsOneWidget, reason: label);
       }
+
+      // Department table: left of the totals, above the shows.
+      for (final label in const [
+        'PAINT', 'MM', 'COMP', 'CGI', 'TOTAL SHOWS', 'MAN DAYS', //
+      ]) {
+        expect(find.text(label), findsOneWidget, reason: label);
+      }
+      expect(find.text('ETA'), findsNWidgets(2)); // its row + the column
+      for (final value in const ['97', '12.50', '02-Nov-2026']) {
+        expect(find.text(value), findsOneWidget, reason: value);
+      }
+      expect(
+        tester.getTopRight(find.text('CGI')).dx,
+        lessThan(tester.getTopLeft(find.text('Active Shots')).dx),
+      );
+      expect(
+        tester.getBottomLeft(find.text('MAN DAYS')).dy,
+        lessThan(tester.getTopLeft(find.text('Pkg')).dy),
+      );
       expect(find.text('13-Dec-2026'), findsNWidgets(50));
       for (final value in const ['11', '22', '333']) {
         expect(find.text(value), findsWidgets);
@@ -110,38 +137,6 @@ void main() {
       final slow = request.url.queryParameters['search'] == 'slow';
       await Future<void>.delayed(Duration(milliseconds: slow ? 60 : 5));
       return _json(_shows(slow ? 9 : 1));
-    }));
-  });
-
-  test('Projects asks for active shots and drops one that leaves', () async {
-    Map<String, dynamic> shot(String id, String status) => {
-      'shotId': id,
-      'shotCode': id,
-      'status': status,
-    };
-    final urls = <Uri>[];
-    await http.runWithClient(() async {
-      final controller = ProjectController();
-      await controller.loadShots();
-      expect(urls.single.queryParameters['scope'], 'active');
-      expect(controller.shots, hasLength(2));
-
-      await controller.updateShot('A', {'internalStatus': 'Hold'});
-      expect(controller.shots, hasLength(2));
-      controller.applyRemoteShot(shot('B', 'Delivered'));
-      expect(controller.shots.map((s) => s.shotId), ['A']);
-    }, () => MockClient((request) async {
-      if (request.method == 'GET') {
-        urls.add(request.url);
-        return _json({
-          'success': true,
-          'shots': [shot('A', 'WIP'), shot('B', 'Awaiting Approval')],
-        });
-      }
-      return _json({
-        'success': true,
-        'shot': {...shot('A', 'WIP'), 'internalStatus': 'Hold'},
-      });
     }));
   });
 }

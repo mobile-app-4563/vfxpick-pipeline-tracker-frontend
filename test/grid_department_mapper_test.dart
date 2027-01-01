@@ -151,4 +151,17 @@ void main() {
       );
     });
   });
+
+  test('titleCaseTasks keeps abbreviations and separators', () {
+    const cases = {
+      'ROTO': 'Roto',
+      'roto': 'Roto',
+      'mm': 'MM',
+      'CAMERA TRACK': 'Camera Track',
+      ' paint / MM, cgi ': 'Paint / MM, CGI',
+      '3d track': '3D Track',
+      '': '',
+    };
+    cases.forEach((raw, expected) => expect(titleCaseTasks(raw), expected));
+  });
 }

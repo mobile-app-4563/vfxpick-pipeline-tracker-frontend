@@ -99,8 +99,11 @@ const List<String> _gridPositionalLabels = [
 ];
 
 /// Filter options for the grid's Tasks column — built dynamically from
-/// the pipeline departments (incl. any departments added at runtime).
-List<String> _tasksFilterOptions() => [...AppConstants.pipelineDepartments];
+/// the pipeline departments (incl. any departments added at runtime), in the
+/// title case the Tasks column uses.
+List<String> _tasksFilterOptions() => [
+  for (final d in AppConstants.pipelineDepartments) titleCaseTasks(d),
+];
 
 /// Fixed filter options for the grid's Work station column.
 const List<String> _workStationFilterOptions = [
@@ -849,6 +852,7 @@ class _ProductionManagementScreenState
       final d = SheetValues.asDate(raw);
       return d == null ? raw.toString() : SheetValues.isoDate(d);
     }
+    if (key == 'tasks') return titleCaseTasks(raw.toString());
     return raw.toString().trim();
   }
 
@@ -962,6 +966,11 @@ class _ProductionManagementScreenState
       }
     });
     _scheduleSessionSave();
+    // A changed Show moves the row into that show's own package; S.No and the
+    // package headers of both packages changed with it.
+    if (((response['regrouped'] as List?) ?? const []).isNotEmpty) {
+      _onRemoteRowsChanged(''); // waits for an open cell editor
+    }
     return refused;
   }
 
@@ -2594,6 +2603,9 @@ class _ProductionManagementScreenState
         type: SheetColumnType.select,
         width: 110,
         options: _valueOptions('tasks', _tasksFilterOptions()),
+        // Typed and pasted values show in title case at once; the server
+        // stores them that way.
+        formatter: (v) => titleCaseTasks((v ?? '').toString()),
         bulkEditable: true,
       ),
       SheetColumn(
@@ -2778,48 +2790,32 @@ class _ProductionManagementScreenState
         children: [
           Scaffold(
             backgroundColor: Colors.transparent,
-            body: LayoutBuilder(
-              builder: (context, constraints) {
-                // Header numbers and toolbar counts follow every grid change
-                // and the people online.
-                final content = ListenableBuilder(
-                  listenable: Listenable.merge([_sheet, ?_presence]),
-                  builder: (context, _) => Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      const SizedBox(height: 4),
-                      GridPageHeader(
-                        title: 'Production Management',
-                        icon: Icons.precision_manufacturing_outlined,
-                        subtitle: _autoSave
-                            ? 'Jan–Dec working grid · Auto-save is on'
-                            : 'Jan–Dec working grid · edits are saved when you Sync',
-                        stats: _headerStats(),
-                      ),
-                      const SizedBox(height: 14),
-                      _toolbar(context),
-                      ActiveFilterBar(
-                        filters: _activeFilterChips(),
-                        onClearAll: _clearAllFilters,
-                        onEdit: () => _showFilterDialog(context),
-                      ),
-                      const SizedBox(height: 12),
-                      Expanded(child: _grid(context)),
-                    ],
+            // Header numbers and toolbar counts follow every grid change and
+            // the people online.
+            body: ListenableBuilder(
+              listenable: Listenable.merge([_sheet, ?_presence]),
+              builder: (context, _) => GridPageBody(
+                chrome: [
+                  const SizedBox(height: 4),
+                  GridPageHeader(
+                    title: 'Production Management',
+                    icon: Icons.precision_manufacturing_outlined,
+                    subtitle: _autoSave
+                        ? 'Jan–Dec working grid · Auto-save is on'
+                        : 'Jan–Dec working grid · edits are saved when you Sync',
+                    stats: _headerStats(),
                   ),
-                );
-                // The grid fills the page; on very short windows the page
-                // scrolls instead and the grid keeps a usable height.
-                if (constraints.maxHeight >= 560) {
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 16),
-                    child: content,
-                  );
-                }
-                return SingleChildScrollView(
-                  child: SizedBox(height: 700, child: content),
-                );
-              },
+                  const SizedBox(height: 14),
+                  _toolbar(context),
+                  ActiveFilterBar(
+                    filters: _activeFilterChips(),
+                    onClearAll: _clearAllFilters,
+                    onEdit: () => _showFilterDialog(context),
+                  ),
+                  const SizedBox(height: 12),
+                ],
+                grid: _grid(context),
+              ),
             ),
           ),
           if (_showParsingOverlay && _parsingStatus != null)
@@ -3012,7 +3008,10 @@ class _ProductionFilterDialogState extends State<_ProductionFilterDialog> {
 
   /// Tasks filter options: the pipeline departments plus every extra
   /// department value actually present in the data.
-  List<String> get _tasks => [..._tasksFilterOptions(), ..._extraDepartments];
+  List<String> get _tasks => [
+    ..._tasksFilterOptions(),
+    for (final d in _extraDepartments) titleCaseTasks(d),
+  ];
 
   /// Department (Data Source) filter options, with "All" first.
   List<String> get _departmentOptions => [
@@ -3945,14 +3944,13 @@ class _NewGridRowDialogState extends State<_NewGridRowDialog> {
     TextEditingController ctrl,
   ) async {
     final dateStr = ctrl.text.trim();
-    final initialDate = SheetValues.parseDate(dateStr) ?? DateTime.now();
 
     if (!mounted) return;
     final picked = await showDatePicker(
       context: context,
-      initialDate: initialDate,
-      firstDate: DateTime(2020),
-      lastDate: DateTime(2100),
+      initialDate: SheetValues.pickerInitialDate(dateStr),
+      firstDate: SheetValues.pickerFirstDate,
+      lastDate: SheetValues.pickerLastDate,
     );
     if (picked != null) {
       ctrl.text = _fmtDateInput(picked);
@@ -4122,7 +4120,7 @@ class _NewGridRowDialogState extends State<_NewGridRowDialog> {
                   children: [
                     for (final d in AppConstants.pipelineDepartments)
                       FilterChip(
-                        label: Text(d),
+                        label: Text(titleCaseTasks(d)),
                         selected: _selectedTasks.contains(d),
                         onSelected: (sel) => setState(() {
                           if (sel) {

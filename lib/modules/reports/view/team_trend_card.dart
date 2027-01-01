@@ -72,7 +72,8 @@ class _TeamTrendCardState extends State<TeamTrendCard> {
         final unit = c.period == TrendPeriod.year ? 'month' : 'day';
         return SectionCard(
           title: 'Team trends',
-          subtitle: '${c.metric.label} per $unit, by allocation date',
+          subtitle: '${c.metric.label} per $unit, by shots received date '
+              '· Delivered and WIP',
           icon: Icons.show_chart,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -224,7 +225,8 @@ class _TeamTrendCardState extends State<TeamTrendCard> {
                 )
               : isEmpty
               ? Text(
-                  'No ${trend.metric.name} were allocated in this period.',
+                  'No Delivered or WIP ${trend.metric.name} were received in this '
+                  'period.',
                   textAlign: TextAlign.center,
                   style: const TextStyle(
                     fontSize: 12.5,

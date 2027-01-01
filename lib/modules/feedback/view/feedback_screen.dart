@@ -27,8 +27,8 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
   String _departmentFilter = '';
-  final String _clientFilter = '';
-  final String _showFilter = '';
+  String _clientFilter = '';
+  String _showFilter = '';
   String _statusFilter = '';
   final String _artistFilter = '';
   final String _artistEtaFilter = '';
@@ -98,16 +98,10 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
   }
 
   String _scopeLabel(FeedbackController controller) {
-    final client = controller.clients
-        .where((c) => c.clientId == controller.selectedClientId)
-        .firstOrNull;
-    final show = controller.shows
-        .where((s) => s.showId == controller.selectedShowId)
-        .firstOrNull;
     return [
       controller.selectedDepartment ?? 'All departments',
-      client?.clientName ?? 'All clients',
-      show?.showName ?? 'All shows',
+      _clientFilter.isEmpty ? 'All clients' : _clientFilter,
+      _showFilter.isEmpty ? 'All shows' : _showFilter,
       controller.selectedStatus ?? 'All statuses',
     ].join('  ·  ');
   }
@@ -171,6 +165,18 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
           _searchQuery = '';
         }),
       ),
+    if (_clientFilter.isNotEmpty)
+      ActiveFilter(
+        label: 'Client',
+        value: _clientFilter,
+        onRemove: () => setState(() => _clientFilter = _showFilter = ''),
+      ),
+    if (_showFilter.isNotEmpty)
+      ActiveFilter(
+        label: 'Show',
+        value: _showFilter,
+        onRemove: () => setState(() => _showFilter = ''),
+      ),
     if (_departmentFilter.isNotEmpty)
       ActiveFilter(
         label: 'Department',
@@ -200,6 +206,8 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
   void _clearLocalFilters() => setState(() {
     _searchController.clear();
     _searchQuery = '';
+    _clientFilter = '';
+    _showFilter = '';
     _departmentFilter = '';
     _statusFilter = '';
     _supervisorStatusFilter = '';
@@ -208,11 +216,20 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
 
   Widget _buildToolbar(BuildContext context, FeedbackController controller) {
     final departmentItems = <String?>[null, ...controller.departments];
-    final clientItems = <String?>[
-      null,
-      ...controller.clients.map((c) => c.clientId),
-    ];
-    final showItems = <String?>[null, ...controller.shows.map((s) => s.showId)];
+    // Names found in the listed feedback: Production rows have no client or
+    // show id.
+    final shots = controller.feedbackShots;
+    final clientItems = _names(shots.map((s) => s.clientName), _clientFilter);
+    final showItems = _names(
+      shots
+          .where(
+            (s) =>
+                _clientFilter.isEmpty ||
+                gridEqualsIgnoreCase(s.clientName, _clientFilter),
+          )
+          .map((s) => s.showName),
+      _showFilter,
+    );
     final statusItems = <String?>[null, ...AppConstants.shotStatuses];
 
     Widget dropdown({
@@ -277,17 +294,13 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
             ),
             dropdown(
               label: 'Client',
-              value: controller.selectedClientId,
+              value: _clientFilter.isEmpty ? null : _clientFilter,
               items: clientItems,
-              itemLabel: (id) => id == null
-                  ? 'All Clients'
-                  : controller.clients
-                        .firstWhere((c) => c.clientId == id)
-                        .clientName,
-              onChanged: (value) async {
-                await controller.selectClient(value);
-                await controller.loadFeedbacks();
-              },
+              itemLabel: (name) => name ?? 'All Clients',
+              onChanged: (value) => setState(() {
+                _clientFilter = value ?? '';
+                _showFilter = ''; // shows belong to a client
+              }),
             ),
           ],
         ),
@@ -295,15 +308,10 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
           children: [
             dropdown(
               label: 'Show',
-              value: controller.selectedShowId,
+              value: _showFilter.isEmpty ? null : _showFilter,
               items: showItems,
-              itemLabel: (id) => id == null
-                  ? 'All Shows'
-                  : controller.shows.firstWhere((s) => s.showId == id).showName,
-              onChanged: (value) async {
-                controller.selectShow(value);
-                await controller.loadFeedbacks();
-              },
+              itemLabel: (name) => name ?? 'All Shows',
+              onChanged: (value) => setState(() => _showFilter = value ?? ''),
             ),
             dropdown(
               label: 'Shot Status',
@@ -341,6 +349,20 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
     );
   }
 
+  /// Distinct names, sorted, after the "All" entry (null). [selected] stays
+  /// listed even when no row has it any more.
+  static List<String?> _names(Iterable<String?> values, String selected) {
+    final names = <String, String>{
+      if (selected.isNotEmpty) selected.toLowerCase(): selected,
+    };
+    for (final value in values) {
+      final name = (value ?? '').trim();
+      if (name.isNotEmpty) names.putIfAbsent(name.toLowerCase(), () => name);
+    }
+    final keys = names.keys.toList()..sort();
+    return [null, for (final key in keys) names[key]];
+  }
+
   Widget _buildLegend() {
     return const Padding(
       padding: EdgeInsets.only(top: 10),
@@ -350,7 +372,9 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
           SizedBox(width: 8),
           Expanded(
             child: Text(
-              'Updating shot status from this module notifies the concerned team automatically.',
+              'Lists every Production Management row whose Review Notes say '
+              '“Client feedback”. Updating a status notifies the concerned '
+              'team automatically.',
               style: TextStyle(fontSize: 12, color: GridPalette.muted),
             ),
           ),
@@ -386,164 +410,208 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
       return const GridEmptyState(
         icon: Icons.forum_outlined,
         title: 'No client feedback found',
-        message: 'Try changing filters to find feedback entries.',
+        message:
+            'Rows appear here when their Review Notes in Production '
+            'Management say “Client feedback”. Filters may also hide some.',
       );
     }
 
     return GlassContainer(
       padding: EdgeInsets.all(SizeConfig.scaleWidth(context, 8)),
-      child: DynamicDataTable(
-        showDesktopFilterButton: true,
-        headingRowHeight: MediaQuery.of(context).size.height * 42 / 768,
-        dataRowMinHeight: MediaQuery.of(context).size.height * 44 / 768,
-        dataRowMaxHeight: MediaQuery.of(context).size.height * 56 / 768,
-        showCellBorders: _showCellBorders,
-        fields: [
-          DynamicTableField(
-            key: 'sno',
-            label: 'S.No',
-            width: SizeConfig.scaleWidth(context, 75),
-            numeric: true,
-            filterRequired: false,
-          ),
-          DynamicTableField(
-            key: 'shotId',
-            label: 'Shot ID',
-            width: SizeConfig.scaleWidth(context, 120),
-            filterRequired: false,
-          ),
-          // ── Actions column positioned early so it is always visible ──
-          DynamicTableField(
-            key: 'actions',
-            label: 'Actions',
-            width: SizeConfig.scaleWidth(context, 90),
-            filterRequired: false,
-            builder: (context, value, row, rowIndex) {
-              final shot = row['shot'] as ShotModel;
-              return IconButton(
-                tooltip: 'Update feedback',
-                constraints: BoxConstraints(
-                  minWidth: SizeConfig.scaleWidth(context, 36),
-                  minHeight: SizeConfig.scaleHeight(context, 36),
-                ),
-                padding: EdgeInsets.zero,
-                icon: Icon(
-                  Icons.edit_outlined,
-                  size: SizeConfig.iconSize(context, 18),
-                ),
-                onPressed: controller.isSaving
-                    ? null
-                    : () => _openUpdateDialog(shot, controller),
-              );
-            },
-          ),
-          DynamicTableField(
-            key: 'department',
-            label: 'Department',
-            width: SizeConfig.scaleWidth(context, 120),
-            filterOptions: _buildOptions(
-              controller.departments,
-              _departmentFilter,
+      // The table scrolls inside the space the page leaves it.
+      child: LayoutBuilder(
+        builder: (context, constraints) => DynamicDataTable(
+          height: constraints.maxHeight,
+          showDesktopFilterButton: true,
+          headingRowHeight: MediaQuery.of(context).size.height * 42 / 768,
+          dataRowMinHeight: MediaQuery.of(context).size.height * 44 / 768,
+          dataRowMaxHeight: MediaQuery.of(context).size.height * 56 / 768,
+          showCellBorders: _showCellBorders,
+          fields: [
+            DynamicTableField(
+              key: 'sno',
+              label: 'S.No',
+              width: SizeConfig.scaleWidth(context, 75),
+              numeric: true,
+              filterRequired: false,
             ),
-          ),
-          DynamicTableField(
-            key: 'status',
-            label: 'Status',
-            width: SizeConfig.scaleWidth(context, 130),
-            filterOptions: _buildOptions(
-              AppConstants.shotStatuses,
-              _statusFilter,
+            DynamicTableField(
+              key: 'shotId',
+              label: 'Shot ID',
+              width: SizeConfig.scaleWidth(context, 120),
+              filterRequired: false,
             ),
-            builder: (context, value, row, rowIndex) {
-              final status = (value ?? '—').toString();
-              return Align(
-                alignment: Alignment.centerLeft,
-                child: StatusBadge(
-                  label: status,
-                  color: _statusColor(status),
-                  dot: true,
-                ),
-              );
-            },
-          ),
-          DynamicTableField(
-            key: 'artist',
-            label: 'Artist',
-            width: SizeConfig.scaleWidth(context, 140),
-            filterRequired: false,
-          ),
-          DynamicTableField(
-            key: 'artistBid',
-            label: 'Artist Bid',
-            width: SizeConfig.scaleWidth(context, 90),
-            numeric: true,
-            filterRequired: false,
-          ),
-          DynamicTableField(
-            key: 'artistEta',
-            label: 'Artist ETA',
-            width: SizeConfig.scaleWidth(context, 110),
-            filterRequired: false,
-          ),
-          DynamicTableField(
-            key: 'supervisorStatus',
-            label: 'Supervisor Status',
-            width: SizeConfig.scaleWidth(context, 145),
-            filterOptions: _buildOptions(
-              AppConstants.supervisorStatuses,
-              _supervisorStatusFilter,
+            DynamicTableField(
+              key: 'client',
+              label: 'Client',
+              width: SizeConfig.scaleWidth(context, 110),
+              filterRequired: false,
             ),
-          ),
-          DynamicTableField(
-            key: 'artistStatus',
-            label: 'Artist Status',
-            width: SizeConfig.scaleWidth(context, 130),
-            filterOptions: _buildOptions(
-              AppConstants.artistStatuses,
-              _artistStatusFilter,
+            DynamicTableField(
+              key: 'show',
+              label: 'Show',
+              width: SizeConfig.scaleWidth(context, 130),
+              filterRequired: false,
             ),
-          ),
-          DynamicTableField(
-            key: 'feedback',
-            label: 'Client Feedback',
-            width: SizeConfig.scaleWidth(context, 230),
-            filterRequired: false,
-            builder: (context, value, row, rowIndex) {
-              final feedback = (value ?? '—').toString();
-              return Tooltip(
-                message: feedback,
-                child: SizedBox(
-                  width: SizeConfig.scaleWidth(context, 220),
-                  child: Text(
-                    feedback,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
+            // ── Actions column positioned early so it is always visible ──
+            DynamicTableField(
+              key: 'actions',
+              label: 'Actions',
+              width: SizeConfig.scaleWidth(context, 90),
+              filterRequired: false,
+              builder: (context, value, row, rowIndex) {
+                final shot = row['shot'] as ShotModel;
+                return IconButton(
+                  tooltip: 'Update feedback',
+                  constraints: BoxConstraints(
+                    minWidth: SizeConfig.scaleWidth(context, 36),
+                    minHeight: SizeConfig.scaleHeight(context, 36),
                   ),
-                ),
-              );
-            },
-          ),
-        ],
-        rows: rows,
-        onFilterChanged: (fieldKey, value) {
-          setState(() {
-            final query = value is String ? value : value.toString();
-            switch (fieldKey) {
-              case 'department':
-                _departmentFilter = query;
-                break;
-              case 'status':
-                _statusFilter = query;
-                break;
-              case 'supervisorStatus':
-                _supervisorStatusFilter = query;
-                break;
-              case 'artistStatus':
-                _artistStatusFilter = query;
-                break;
-            }
-          });
-        },
+                  padding: EdgeInsets.zero,
+                  icon: Icon(
+                    Icons.edit_outlined,
+                    size: SizeConfig.iconSize(context, 18),
+                  ),
+                  onPressed: controller.isSaving
+                      ? null
+                      : () => _openUpdateDialog(shot, controller),
+                );
+              },
+            ),
+            DynamicTableField(
+              key: 'department',
+              label: 'Department',
+              width: SizeConfig.scaleWidth(context, 120),
+              filterOptions: _buildOptions(
+                controller.departments,
+                _departmentFilter,
+              ),
+            ),
+            DynamicTableField(
+              key: 'status',
+              label: 'Status',
+              width: SizeConfig.scaleWidth(context, 130),
+              filterOptions: _buildOptions(
+                AppConstants.shotStatuses,
+                _statusFilter,
+              ),
+              builder: (context, value, row, rowIndex) {
+                final status = (value ?? '—').toString();
+                return Align(
+                  alignment: Alignment.centerLeft,
+                  child: StatusBadge(
+                    label: status,
+                    color: _statusColor(status),
+                    dot: true,
+                  ),
+                );
+              },
+            ),
+            DynamicTableField(
+              key: 'coordinator',
+              label: 'Co-ordinator',
+              width: SizeConfig.scaleWidth(context, 120),
+              filterRequired: false,
+            ),
+            DynamicTableField(
+              key: 'frames',
+              label: 'Frames',
+              width: SizeConfig.scaleWidth(context, 85),
+              numeric: true,
+              filterRequired: false,
+            ),
+            DynamicTableField(
+              key: 'eta',
+              label: 'ETA',
+              width: SizeConfig.scaleWidth(context, 110),
+              filterRequired: false,
+            ),
+            DynamicTableField(
+              key: 'mandays',
+              label: 'Man-days',
+              width: SizeConfig.scaleWidth(context, 95),
+              numeric: true,
+              filterRequired: false,
+            ),
+            DynamicTableField(
+              key: 'artist',
+              label: 'Artist',
+              width: SizeConfig.scaleWidth(context, 140),
+              filterRequired: false,
+            ),
+            DynamicTableField(
+              key: 'artistBid',
+              label: 'Artist Bid',
+              width: SizeConfig.scaleWidth(context, 90),
+              numeric: true,
+              filterRequired: false,
+            ),
+            DynamicTableField(
+              key: 'artistEta',
+              label: 'Artist ETA',
+              width: SizeConfig.scaleWidth(context, 110),
+              filterRequired: false,
+            ),
+            DynamicTableField(
+              key: 'supervisorStatus',
+              label: 'Supervisor Status',
+              width: SizeConfig.scaleWidth(context, 145),
+              filterOptions: _buildOptions(
+                AppConstants.supervisorStatuses,
+                _supervisorStatusFilter,
+              ),
+            ),
+            DynamicTableField(
+              key: 'artistStatus',
+              label: 'Artist Status',
+              width: SizeConfig.scaleWidth(context, 130),
+              filterOptions: _buildOptions(
+                AppConstants.artistStatuses,
+                _artistStatusFilter,
+              ),
+            ),
+            DynamicTableField(
+              key: 'feedback',
+              label: 'Client Feedback',
+              width: SizeConfig.scaleWidth(context, 230),
+              filterRequired: false,
+              builder: (context, value, row, rowIndex) {
+                final feedback = (value ?? '—').toString();
+                return Tooltip(
+                  message: feedback,
+                  child: SizedBox(
+                    width: SizeConfig.scaleWidth(context, 220),
+                    child: Text(
+                      feedback,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
+          rows: rows,
+          onFilterChanged: (fieldKey, value) {
+            setState(() {
+              final query = value is String ? value : value.toString();
+              switch (fieldKey) {
+                case 'department':
+                  _departmentFilter = query;
+                  break;
+                case 'status':
+                  _statusFilter = query;
+                  break;
+                case 'supervisorStatus':
+                  _supervisorStatusFilter = query;
+                  break;
+                case 'artistStatus':
+                  _artistStatusFilter = query;
+                  break;
+              }
+            });
+          },
+        ),
       ),
     );
   }
@@ -617,17 +685,28 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
         .map((entry) {
           final shot = entry.value;
           final index = entry.key;
+          // Production rows have no artist / supervisor review workflow.
+          final fromProduction = shot.showId.isEmpty;
+          final artistStatus = shot.artistStatus.trim();
           return {
             'sno': index + 1,
             'shotId': shot.shotCode,
+            'client': shot.clientName ?? '—',
+            'show': shot.showName ?? '—',
+            'coordinator': shot.coordinator ?? '—',
+            'frames': shot.totalFrames > 0 ? '${shot.totalFrames}' : '—',
+            'eta': _fmtDate(shot.clientEta),
+            'mandays': shot.mandays > 0 ? shot.mandays.toStringAsFixed(1) : '—',
             'department': shot.department,
             'status': shot.status,
             'feedback': shot.clientFeedback ?? '—',
             'artist': shot.artistName ?? 'Unassigned',
-            'artistBid': shot.artistBid.toStringAsFixed(1),
+            'artistBid': fromProduction
+                ? '—'
+                : shot.artistBid.toStringAsFixed(1),
             'artistEta': _fmtDate(shot.artistEta),
             'supervisorStatus': shot.supervisorStatus ?? '—',
-            'artistStatus': shot.artistStatus,
+            'artistStatus': artistStatus.isEmpty ? '—' : artistStatus,
             'shot': shot,
           };
         })
@@ -692,7 +771,11 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
                     CustomDropdown<String>(
                       labelText: 'Shot Status',
                       value: currentStatus,
-                      items: AppConstants.shotStatuses,
+                      // Production may hold a status outside the list.
+                      items: {
+                        if (shot.status.isNotEmpty) shot.status,
+                        ...AppConstants.shotStatuses,
+                      }.toList(),
                       onChanged: (value) {
                         if (value != null) status.value = value;
                       },
@@ -704,6 +787,16 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
                       hintText: 'Enter latest client feedback',
                       maxLines: 4,
                     ),
+                    if (shot.showId.isEmpty)
+                      const Text(
+                        'Saved to this row’s Review Notes in Production '
+                        'Management. It stays listed here while the notes '
+                        'contain “Client feedback”.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: GridPalette.muted,
+                        ),
+                      ),
                   ],
                 );
               },
@@ -998,9 +1091,8 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
 
       if (error != null) {
         if (context.mounted) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(SnackBar(content: Text('Error: $error')));
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text('Error: $error')));
         }
       } else {
         if (context.mounted) {
@@ -1016,9 +1108,8 @@ class _FeedbackScreenState extends State<FeedbackScreen> {
       }
     } catch (e) {
       if (context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Error saving feedback: $e')));
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('Error saving feedback: $e')));
       }
     } finally {
       shotIdController.dispose();

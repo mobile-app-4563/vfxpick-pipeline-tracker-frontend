@@ -24,6 +24,7 @@ class SheetStatusStyles {
     if (s.contains('hold')) return red;
     if (s.contains('deliver') ||
         s.startsWith('complete') ||
+        s.startsWith('uploaded') ||
         s == 'rtu' ||
         s.startsWith('approved')) {
       return green;

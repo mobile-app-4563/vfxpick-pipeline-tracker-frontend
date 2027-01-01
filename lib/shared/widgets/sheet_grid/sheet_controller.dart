@@ -193,6 +193,19 @@ class SheetController extends ChangeNotifier {
     _layoutChanged();
   }
 
+  /// Unpin every column, including pinned ones that are hidden. Columns keep
+  /// the order the user sees.
+  void unpinAll() {
+    if (_pinned.isEmpty) return;
+    final visualOrder = visibleColumns.map((c) => c.key).toList();
+    _order = [
+      ...visualOrder,
+      ..._order.where((k) => !visualOrder.contains(k)),
+    ];
+    _pinned = {};
+    _layoutChanged();
+  }
+
   /// Pin the first [count] visible columns (Freeze panes) and nothing else.
   void freezeFirst(int count) {
     // Keep the current visual order: pinned first, then the rest.
@@ -245,6 +258,11 @@ class SheetController extends ChangeNotifier {
 
   List<SheetRow> get rows => _rows;
   SheetRow? rowById(String id) => _byId[id];
+
+  /// Saved rows that pass the column filters, rows of collapsed groups
+  /// included (for totals and exports).
+  List<SheetRow> get filteredRows =>
+      _rows.where((r) => !r.isDraft && _passesFilters(r)).toList();
   List<SheetRow> get drafts => _rows.where((r) => r.isDraft).toList();
   int get totalRowCount => _rows.length;
 
